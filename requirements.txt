@@ -1,0 +1,8 @@
+streamlit>=1.68
+tigramite==5.2.10.1
+numpy>=1.26
+pandas>=2.1
+scipy>=1.11
+scikit-learn>=1.4
+plotly>=5.20
+pytest>=8.0

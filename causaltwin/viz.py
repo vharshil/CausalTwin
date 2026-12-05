@@ -1,0 +1,189 @@
+"""Graph drawing (Graphviz DOT) and Plotly charts for the dashboard."""
+from __future__ import annotations
+
+from typing import Dict, List, Optional, Set, Tuple
+
+import numpy as np
+import plotly.graph_objects as go
+
+from .discovery import CausalGraph
+from .twin import TIME_VARS
+
+C_TWIN = "#0F766E"      # teal   - CausalTwin
+C_NAIVE = "#E8590C"     # orange - correlation / naive ML
+C_TRUE = "#1F2937"      # near-black - ground truth
+C_BASE = "#94A3B8"      # grey   - baseline / no action
+C_RISK = "#C92A2A"      # red    - failure
+
+
+def graph_dot(graph: CausalGraph, target: str, actionable: List[str],
+              truth: Optional[Set[Tuple[str, str]]] = None, conf: Optional[Dict] = None,
+              highlight: Optional[List[str]] = None, show_clock: bool = True) -> str:
+    """Graphviz description of the causal graph.
+    If `truth` is given, edges are coloured: green = correct, orange = spurious,
+    red dashed = missed."""
+    edges = graph.summary_edges()
+    nodes = [v for v in graph.var_names if show_clock or v not in TIME_VARS]
+    hl = set()
+    if highlight:
+        for i in range(len(highlight) - 1):
+            hl.add((highlight[i], highlight[i + 1]))
+    L = ['digraph G {', 'rankdir=LR; bgcolor="transparent"; nodesep=0.35; ranksep=0.55;',
+         'node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, '
+         'color="#CBD5E1", fillcolor="#F8FAFC", fontcolor="#0F172A"];',
+         'edge [fontname="Helvetica", fontsize=9, color="#475569", arrowsize=0.7];']
+    for v in nodes:
+        attrs = []
+        if v == target:
+            attrs += ['fillcolor="#FFE3E3"', 'color="#C92A2A"', 'penwidth=2', 'fontcolor="#C92A2A"']
+        elif v in actionable:
+            attrs += ['fillcolor="#E6FCF5"', 'color="#0F766E"', 'penwidth=1.6']
+        elif v in TIME_VARS:
+            attrs += ['style="rounded,dashed"', 'fontcolor="#64748B"', 'fillcolor="white"']
+        label = v.replace("_", " ") + ("\\n(lever)" if v in actionable else "")
+        if v in TIME_VARS:
+            label = "clock\\n" + v.split("_")[1]
+        L.append(f'"{v}" [label="{label}", {", ".join(attrs)}];' if attrs else f'"{v}" [label="{label}"];')
+    for (a, b), e in edges.items():
+        if a not in nodes or b not in nodes:
+            continue
+        w = 1.0 + 4.0 * min(abs(e["strength"]), 0.8)
+        lab = f'{e["lag"]}h'
+        c = conf.get((a, b)) if conf else e.get("confidence")
+        if c is not None:
+            lab += f' · {c * 100:.0f}%'
+        color = "#475569"
+        style = "solid"
+        if truth is not None:
+            color = "#2F9E44" if (a, b) in truth else "#F08C00"
+        if (a, b) in hl:
+            color, w = C_TWIN, w + 2
+        L.append(f'"{a}" -> "{b}" [label="{lab}", penwidth={w:.1f}, color="{color}", style={style}];')
+    if truth is not None:
+        for (a, b) in sorted(truth - set(edges)):
+            if a in nodes and b in nodes:
+                L.append(f'"{a}" -> "{b}" [label="missed", color="#E03131", style=dashed, fontcolor="#E03131"];')
+    L.append("}")
+    return "\n".join(L)
+
+
+def _layout(fig: go.Figure, title: str = "", height: int = 340) -> go.Figure:
+    fig.update_layout(title=dict(text=title, font=dict(size=14), y=0.985, yanchor="top", x=0.01),
+                      height=height + (30 if title else 0),
+                      margin=dict(l=10, r=10, t=80 if title else 30, b=10),
+                      legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0, font=dict(size=11)),
+                      plot_bgcolor="white", paper_bgcolor="rgba(0,0,0,0)")
+    fig.update_xaxes(gridcolor="#EEF2F6", zeroline=False)
+    fig.update_yaxes(gridcolor="#EEF2F6", zeroline=False)
+    return fig
+
+
+def risk_forecast(base: dict, new: Optional[dict] = None, new_label: str = "With intervention",
+                  truth_base: Optional[np.ndarray] = None, truth_new: Optional[np.ndarray] = None) -> go.Figure:
+    h = np.arange(1, len(base["hazard_curve"]) + 1)
+    fig = go.Figure()
+    lo, hi = base["hazard_band"]
+    fig.add_trace(go.Scatter(x=np.r_[h, h[::-1]], y=np.r_[hi, lo[::-1]] * 100, fill="toself",
+                             fillcolor="rgba(148,163,184,0.18)", line=dict(width=0), hoverinfo="skip",
+                             showlegend=False))
+    fig.add_trace(go.Scatter(x=h, y=base["hazard_curve"] * 100, name="No action (twin)",
+                             line=dict(color=C_BASE, width=2.5)))
+    if new is not None:
+        lo, hi = new["hazard_band"]
+        fig.add_trace(go.Scatter(x=np.r_[h, h[::-1]], y=np.r_[hi, lo[::-1]] * 100, fill="toself",
+                                 fillcolor="rgba(15,118,110,0.15)", line=dict(width=0), hoverinfo="skip",
+                                 showlegend=False))
+        fig.add_trace(go.Scatter(x=h, y=new["hazard_curve"] * 100, name=f"{new_label} (twin)",
+                                 line=dict(color=C_TWIN, width=3)))
+    if truth_base is not None:
+        fig.add_trace(go.Scatter(x=h, y=truth_base * 100, name="No action (ground truth)",
+                                 line=dict(color=C_TRUE, width=1.5, dash="dot")))
+    if truth_new is not None:
+        fig.add_trace(go.Scatter(x=h, y=truth_new * 100, name=f"{new_label} (ground truth)",
+                                 line=dict(color=C_TRUE, width=1.5, dash="dash")))
+    fig.update_xaxes(title="hours ahead")
+    fig.update_yaxes(title="failure probability per hour (%)", rangemode="tozero")
+    return _layout(fig, "Failure-risk forecast, next 24 h (bands = 10–90% of simulated futures)")
+
+
+def sensor_history(df, cols: List[str], target: str, now: int, hours: int = 168) -> go.Figure:
+    from plotly.subplots import make_subplots
+    d = df.iloc[max(now - hours, 0):now]
+    fig = make_subplots(rows=len(cols), cols=1, shared_xaxes=True, vertical_spacing=0.03,
+                        subplot_titles=[c.replace("_", " ") for c in cols])
+    for i, c in enumerate(cols, start=1):
+        fig.add_trace(go.Scatter(x=d["hour"], y=d[c], line=dict(color=C_TWIN if i % 2 else "#364FC7", width=1.4),
+                                 name=c, showlegend=False), row=i, col=1)
+        ev = d[d[target] > 0.5]
+        fig.add_trace(go.Scatter(x=ev["hour"], y=ev[c], mode="markers", marker=dict(color=C_RISK, size=5),
+                                 name="failure", showlegend=(i == 1)), row=i, col=1)
+    fig.update_annotations(font_size=11)
+    return _layout(fig, "", height=110 * len(cols) + 40)
+
+
+def effect_curves(curves: Dict[str, Dict[str, list]], target_reduction: float) -> go.Figure:
+    fig = go.Figure()
+    palette = [C_TWIN, "#364FC7", "#AE3EC9", "#868E96", C_NAIVE]
+    for k, (v, c) in enumerate(curves.items()):
+        fig.add_trace(go.Scatter(x=np.abs(c["pct"]), y=np.array(c["reduction"]) * 100, mode="lines+markers",
+                                 name=f'{v} ({"−" if c["pct"][0] < 0 else "+"})',
+                                 line=dict(color=palette[k % len(palette)], width=2.5)))
+    fig.add_hline(y=target_reduction * 100, line_dash="dash", line_color=C_RISK,
+                  annotation_text=f"target −{target_reduction * 100:.0f}%", annotation_position="top left")
+    fig.update_xaxes(title="size of change (%)")
+    fig.update_yaxes(title="predicted risk reduction (%)")
+    return _layout(fig, "How much risk each lever removes (causal twin)")
+
+
+def compare_bars(rows: List[dict]) -> go.Figure:
+    labels = [r["label"] for r in rows]
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=labels, y=[r["naive"] * 100 for r in rows], name="Naive ML (correlation)",
+                         marker_color=C_NAIVE))
+    fig.add_trace(go.Bar(x=labels, y=[r["twin"] * 100 for r in rows], name="CausalTwin", marker_color=C_TWIN))
+    if rows and rows[0].get("true") is not None:
+        fig.add_trace(go.Bar(x=labels, y=[r["true"] * 100 for r in rows], name="Ground truth",
+                             marker_color=C_TRUE))
+    fig.update_layout(barmode="group")
+    fig.update_yaxes(title="predicted risk reduction (%)  (negative = risk goes UP)")
+    fig.add_hline(y=0, line_color="#334155")
+    return _layout(fig, "Same question, three answers: what happens to failure risk?", height=380)
+
+
+def scatter_truth(ev, title: str) -> go.Figure:
+    fig = go.Figure()
+    lim = [min(-0.4, ev[["true", "twin", "naive"]].min().min()) * 100, max(ev[["true", "twin", "naive"]].max().max(), 0.9) * 100]
+    fig.add_trace(go.Scatter(x=lim, y=lim, mode="lines", line=dict(color="#ADB5BD", dash="dash"),
+                             name="perfect"))
+    fig.add_trace(go.Scatter(x=ev["true"] * 100, y=ev["naive"] * 100, mode="markers", name="Naive ML",
+                             marker=dict(color=C_NAIVE, size=6, opacity=0.6), text=ev["label"]))
+    fig.add_trace(go.Scatter(x=ev["true"] * 100, y=ev["twin"] * 100, mode="markers", name="CausalTwin",
+                             marker=dict(color=C_TWIN, size=6, opacity=0.8), text=ev["label"]))
+    fig.update_xaxes(title="TRUE risk reduction in the real plant (%)")
+    fig.update_yaxes(title="PREDICTED risk reduction (%)")
+    return _layout(fig, title, height=420)
+
+
+def dynamic_heatmap(windows: List[dict], target: str) -> go.Figure:
+    """Edge strength in every window -> shows links appearing/disappearing over time."""
+    keys = set()
+    for w in windows:
+        for l in w["graph"]["links"]:
+            if l["cause"] != l["effect"] and l["cause"] not in TIME_VARS:
+                keys.add((l["cause"], l["effect"]))
+    keys = sorted(keys, key=lambda k: (k[1] != target, k[1], k[0]))
+    Z = np.zeros((len(keys), len(windows)))
+    for j, w in enumerate(windows):
+        best = {}
+        for l in w["graph"]["links"]:
+            k = (l["cause"], l["effect"])
+            if k in keys:
+                best[k] = max(best.get(k, 0), abs(l["strength"]))
+        for i, k in enumerate(keys):
+            Z[i, j] = best.get(k, 0)
+    x = [f'{w["end"]}' for w in windows]
+    y = [f"{a} → {b}" for a, b in keys]
+    fig = go.Figure(go.Heatmap(z=Z, x=x, y=y, colorscale=[[0, "#F8FAFC"], [0.05, "#C3FAE8"], [1, C_TWIN]],
+                               colorbar=dict(title="strength"), hovertemplate="%{y}<br>window ending h%{x}<br>strength %{z:.2f}<extra></extra>"))
+    fig.update_xaxes(title="window ending at hour", type="category")
+    return _layout(fig, "Dynamic causal graph: link strength in every re-learning window", height=60 + 22 * len(keys))

@@ -652,13 +652,15 @@ with tabs[5]:
         with st.container(border=True):
             st.markdown(
                 f"#### Verdict for the {TXT['event']} at hour {pick:,}\n"
-                f"**Root cause: `{top['variable']}`.** It averaged **{top['actual']:.2f} {u(top['variable'])}** in the "
-                f"6 h before (typical: {top['typical']:.2f}). Had it stayed typical, the {TXT['event']} would have been "
-                f"avoided with **{top['pn'] * 100:.0f}% probability**.")
+                f"**Root cause: `{top['variable']}`.** In the 24 h before, it ranged **{top['min_24h']:.2f}–"
+                f"{top['max_24h']:.2f} {u(top['variable'])}** (average {top['actual_24h']:.2f}, last 6 h "
+                f"{top['actual']:.2f}; typical {top['typical']:.2f}). Had it been held at its typical level through "
+                f"those 24 h, the {TXT['event']} would have been avoided with **{top['pn'] * 100:.0f}% probability**.")
             if lever and lever is not top:
-                st.markdown(f"**What the team could have done:** keep **`{lever['variable']}`** at its normal level "
-                            f"({lever['typical']:.2f} instead of {lever['actual']:.2f} {u(lever['variable'])}) → "
-                            f"**{lever['pn'] * 100:.0f}%** chance of avoiding it.")
+                st.markdown(f"**What the team could have done:** hold **`{lever['variable']}`** at its typical level "
+                            f"({lever['typical']:.2f} {u(lever['variable'])}) through those 24 h. It actually ranged "
+                            f"{lever['min_24h']:.2f}–{lever['max_24h']:.2f} → **{lever['pn'] * 100:.0f}%** chance of "
+                            "avoiding it.")
             mids = [r["variable"] for r in rows if roles[r["variable"]] == "intermediate (how it happened)" and r["pn"] > 0.2]
             if mids:
                 st.markdown("**How it happened (the causal chain):** " + ", ".join(f"`{v}`" for v in mids) +
@@ -688,7 +690,8 @@ with tabs[5]:
         with c2:
             st.plotly_chart(viz.incident_hazard(top, int(pick)), width="stretch")
             tbl = pd.DataFrame([{"cause": r["variable"], "role": roles[r["variable"]],
-                                 "6 h before": round(r["actual"], 2), "typical": round(r["typical"], 2),
+                                 "24 h range": f"{r['min_24h']:.1f}–{r['max_24h']:.1f}",
+                                 "24 h avg": round(r["actual_24h"], 2), "typical": round(r["typical"], 2),
                                  "avoided if typical (twin)": f"{r['pn'] * 100:.0f}%",
                                  **({"real system": f"{truth[r['variable']] * 100:.0f}%"} if truth else {})}
                                 for r in rows])

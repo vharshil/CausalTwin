@@ -124,6 +124,7 @@ def explain_incident(twin: CausalTwin, data: pd.DataFrame, event_pos: int, typic
         cf = twin.counterfactual(data, event_pos, {v: {"kind": "set", "value": typical[v]}}, hours)
         actual = float(np.mean(cf["actual_values"][v][-6:]))     # the 6 h right before the event matter most
         rows.append({"variable": v, "actual": actual, "actual_24h": float(np.mean(cf["actual_values"][v])),
+                     "min_24h": float(np.min(cf["actual_values"][v])), "max_24h": float(np.max(cf["actual_values"][v])),
                      "typical": float(typical[v]),
                      "pn": cf["pn"], "h_actual": cf["h_actual"], "h_cf": cf["h_cf"],
                      "hazard_actual": cf["hazard_actual"], "hazard_cf": cf["hazard_cf"]})

@@ -170,7 +170,7 @@ def corr_vs_cause(end: int):
 df, hidden, rolling, evaluation = load_demo()
 ends = [w["end"] for w in rolling["windows"]]
 
-st.markdown('<div class="ct-hero"><span class="ct-brand">🧭 Causal digital twin · SNH\'26 AI track</span>'
+st.markdown('<div class="ct-hero"><span class="ct-brand">🧭 Causal AI for predictive maintenance</span>'
             '<h1>CausalTwin</h1>'
             '<p>Finds <b>why</b> a machine is failing, simulates <b>what-if</b> interventions, and recommends the '
             '<b>smallest change</b> that prevents the failure, instead of only predicting it.</p></div>',
@@ -216,7 +216,7 @@ with st.sidebar:
     st.caption("Only the demo knows this. The AI must detect changes from sensor data alone.")
     st.divider()
     st.caption("Data: simulated industrial motor + cooling loop, 1 row per hour, 10 sensors. "
-               "Causal discovery: PCMCI (tigramite). Built for SNH'26 · AI track · SNH-AI-01.")
+               "Causal discovery: PCMCI (tigramite).")
 
 prev_end = end - S.STEP if (end - S.STEP) in ends else None
 changes = diff_graphs(window_models(prev_end)["graph"], m["graph"]) if prev_end else {"added": [], "removed": []}

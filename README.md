@@ -5,11 +5,59 @@
 > Most AI predicts *what* will happen. CausalTwin finds **why** it happens, simulates **what-if** interventions,
 > and recommends the **smallest change** that prevents the failure, then **proves it** against ground truth.
 
-**Live demo:** `<paste your Streamlit link here>`  ·  **Demo video:** `<paste your video link here>`
+**Live demo:** [causaltwin.streamlit.app](https://causaltwin.streamlit.app)  ·  **Demo video:** `<paste your video link here>`
 
 ![CausalTwin dashboard](docs/screenshots/live_monitor.png)
 
+**At a glance**
+- **One causal engine, two complete systems:** an industrial motor with its cooling loop (predictive maintenance) and a
+  city fulfilment hub with last-mile delivery (late deliveries). Both are simulated with a known ground truth.
+- **All three rungs of the ladder of causation:** *predict* the risk, *intervene* (what-if and the smallest fix), and
+  *explain a specific past failure* (counterfactual Incident explainer).
+- **Every claim is verified** against the real (simulated) system. Normal ML is shown side by side, getting the same
+  questions wrong.
+- **Heterogeneous data:** sensor time series, failure events and uploaded **event logs** (maintenance, campaigns, deploys).
+- Runs on a laptop CPU, with no paid APIs and no pre-trained models. 23 automated tests.
+
 ---
+
+## How it meets the problem statement
+
+| SNH-AI-01 asks for | Where it is |
+|---|---|
+| Ingest heterogeneous time-series and event data | Sensor/KPI series + failure events; **event-log upload** in *Your data* (`events.py`) |
+| Discover causal relationships | PCMCI with FDR control and bootstrap edge confidence (`discovery.py`), tab *Causal graph* |
+| Separate correlation from intervention-based causality | Three traps per system, normal ML side by side (tabs *Overview*, *Corr. vs cause*) |
+| Continuously construct and update the causal representation | Re-learned every 500 h, change alerts, two hidden faults; sidebar **⚡ Fault hits** and auto-play |
+| Simulate what-if interventions and predict downstream effects | Monte Carlo do-operator with propagation table (tab *What-if*), one-click ground-truth check |
+| Recommend the smallest intervention | Cost-ranked minimal-change search with a cost-vs-effect chart (tab *Recommend*) |
+| Confidence / explanation layer | Bootstrap risk range, per-link confidence, causal chains, "will not help" list, ₹ business impact |
+| Demonstration on a simulated or real dataset | Two simulated systems with ground truth + a cloud CSV example + your own CSV |
+| *Beyond the brief* | **Incident explainer** (counterfactual "why did this failure happen?"), offline **Ask the twin** |
+
+## Using the dashboard
+
+Pick the system in the sidebar (**🏭 Factory** or **🚚 Logistics**), then:
+
+| Tab | What you see |
+|---|---|
+| ℹ️ Overview | Six headline results and *Same question, two answers*: normal ML vs CausalTwin on live numbers |
+| 📡 Monitor | Current risk, main driver, recommended action, 24 h risk forecast with and without the action |
+| 🕸️ Causal graph | The learned graph: blue = causal path, dashed = no path, ★ = recommended lever; dynamic heatmap over time |
+| 🎛️ What-if | Move any lever, see the predicted effect and how it propagates, then **Verify** against ground truth |
+| 💡 Recommend | Smallest effective action, risk range, link confidence, cost-vs-effect chart, ₹ business impact |
+| 🔎 Incidents | Pick a past failure: which cause made it happen, verified by replaying the system with the same luck |
+| 💬 Ask | Plain-English questions ("what if I add 10% more pickers?"), answered offline by the twin |
+| ⚖️ Corr. vs cause | Where a gradient-boosting model gets the direction wrong, and why |
+| 📊 Evaluation | Every out-of-sample test against ground truth |
+| 📁 Your data | Upload your own time series and event log; sample files for both systems |
+
+**Fastest demo:** sidebar **⚡ Fault hits** (jumps to just after the hidden fault): a yellow alert reports the new
+causal link, and the advice changes. **✅ Normal** and **🔁 Adapted** jump before the fault and after the twin re-learns.
+
+| What-if: move a lever, then verify against ground truth | Recommend: the cheapest action that reaches the target |
+|---|---|
+| ![](docs/screenshots/what_if.png) | ![](docs/screenshots/recommendation.png) |
 
 ## The problem
 
@@ -35,9 +83,9 @@ After a hidden **cooling-fan failure** at hour 10,000, the twin detects a **new 
 (`ambient_temp → motor_temp`) from data alone, re-learns itself, and switches its advice to
 **"increase pump speed by 11.4%"**.
 
-| Correlation vs causation | Discovered graph vs ground truth |
+| Headline results, all checked against ground truth | The learned causal graph (★ recommended lever, dashed = decoys) |
 |---|---|
-| ![](docs/screenshots/correlation_vs_causation.png) | ![](docs/screenshots/causal_graph.png) |
+| ![](docs/screenshots/overview.png) | ![](docs/screenshots/causal_graph.png) |
 
 ## Results (all out-of-sample, against ground truth)
 
@@ -82,6 +130,8 @@ At hour 10,000 a hidden **carrier strike** forces a backup fleet into daytime tr
 459 what-if questions and 51 recommendations. Reproduce with `python scripts/precompute.py --scenario logistics`.
 Choose the system in the dashboard's sidebar.
 
+![Logistics causal graph](docs/screenshots/logistics_graph.png)
+
 ## Why did *this* failure happen? The Incident explainer (rung 3 of the ladder of causation)
 
 Most AI stops at **prediction** ("82% failure risk"). What-if analysis reaches **intervention** ("what if load were 7%
@@ -103,6 +153,8 @@ the same random numbers** and the cause held normal.
 | Top cause overall identified correctly | **89%** | **100%** |
 
 Reproduce with `python scripts/eval_incidents.py`.
+
+![Incident explainer](docs/screenshots/incident_explainer.png)
 
 ## Architecture
 
@@ -130,7 +182,7 @@ flowchart LR
 | 6 | Incident explainer | `twin.py` (`counterfactual`), `explain.py` (`explain_incident`), `scenario.py` (`GroundTruthReplay`) | Rung 3: for one past failure, the probability it would have been avoided had each cause stayed normal (abduction → action → prediction), verified by replaying the simulator with the same random numbers. |
 | – | Event logs | `causaltwin/events.py` | Irregular event logs (maintenance, deploys, campaigns) turned into per-step signals and tested like any variable. |
 | – | Ask the twin | `causaltwin/assistant.py` | Offline plain-English questions ("what if I reduce load by 5%?", "why is risk high?") answered by the twin, with a causal chain and one-click ground-truth check. No LLM or API key. |
-| – | Dashboard | `app.py` | Streamlit app with 9 tabs, auto-play (the plant evolves live) and a business-impact panel (₹ saved). |
+| – | Dashboard | `app.py` | Streamlit app with 10 tabs, a system switcher, one-click fault moments, auto-play, and a business-impact panel (₹ saved). |
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
@@ -197,8 +249,11 @@ having no effect; in logistics it finds `promo_plan_update → festival_promo` a
 - **Approximate stationarity within a window:** handled by rolling re-learning. Windows that straddle a change are
   partly outdated, and the dashboard shows that explicitly.
 - Mechanisms are linear/logistic for interpretability. Swapping in non-linear regressors is a small change in `twin.py`.
-- The demo plant is **simulated**, because only a simulator gives us ground truth to verify interventions. No real
-  customer data is used.
+- Both demo systems are **simulated**, because only a simulator gives us ground truth to verify interventions and
+  counterfactuals. No real customer data is used. The next step is a pilot on real plant or hub data, where the
+  *Your data* tab already runs the full engine.
+- The Incident explainer's probability of necessity assumes monotonicity (lowering a cause cannot create an event)
+  and additive noise in the learned equations.
 
 ## Third-party technologies and AI disclosure
 

@@ -56,7 +56,7 @@ div[data-testid="stExpander"] details {background: #FFFFFF; border-radius: 16px;
 div[data-testid="stTabs"] div[role="tablist"] {background: #FFFFFF; border-radius: 999px; padding: 6px; gap: 4px;
     box-shadow: 0 10px 30px -18px rgba(15, 40, 100, 0.35); border: 1px solid #E3EAF8; margin-bottom: 0.6rem;}
 div[data-testid="stTabs"] div[role="tablist"]::after {display: none;}
-div[data-testid="stTab"] {border-radius: 999px; padding: 0 1rem; transition: background 0.15s ease;}
+div[data-testid="stTab"] {border-radius: 999px; padding: 0 0.8rem; transition: background 0.15s ease;}
 div[data-testid="stTab"]:hover {background: #EEF3FF;}
 div[data-testid="stTab"] p {font-weight: 600; color: #4B5B7C; white-space: nowrap;}
 div[data-testid="stTab"][aria-selected="true"] {background: #0B1B3F;}
@@ -65,6 +65,19 @@ div[data-testid="stTab"] .react-aria-SelectionIndicator {display: none;}
 
 /* ---------- sidebar ---------- */
 section[data-testid="stSidebar"] {border-right: none; box-shadow: 8px 0 30px -20px rgba(15, 40, 100, 0.35);}
+
+/* ---------- naive ML vs CausalTwin cards ---------- */
+.ct-vs {display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 0.4rem 0 1rem 0;}
+.ct-bad, .ct-good {border-radius: 20px; padding: 1.1rem 1.3rem; box-shadow: 0 10px 30px -18px rgba(15, 40, 100, 0.35);}
+.ct-bad {background: #FEF2F2; border: 1px solid #FECACA;}
+.ct-good {background: #ECFDF5; border: 1px solid #A7F3D0;}
+.ct-bad h4, .ct-good h4 {margin: 0 0 0.6rem 0; font-size: 1.05rem;}
+.ct-line {display: flex; justify-content: space-between; gap: 0.8rem; align-items: baseline;
+          padding: 0.45rem 0; border-top: 1px dashed rgba(15, 40, 100, 0.12); font-size: 0.95rem;}
+.ct-tag {white-space: nowrap; font-weight: 700; font-size: 0.9rem;}
+.ct-bad .ct-tag {color: #B91C1C;}
+.ct-good .ct-tag {color: #047857;}
+@media (max-width: 900px) {.ct-vs {grid-template-columns: 1fr;}}
 
 /* ---------- buttons ---------- */
 button[kind="primary"] {background: linear-gradient(120deg, #1D4ED8, #3B82F6); border: none;
@@ -235,6 +248,16 @@ if st.session_state.pop("_advance", False):
         st.session_state.playing = False
 
 
+MOMENTS = {"✅ Normal": 9500, "⚡ Fault hits": 10500, "🔁 Adapted": 13000}
+
+
+def _jump():
+    pick = st.session_state.get("moment")
+    if pick in MOMENTS:
+        st.session_state.t_end = MOMENTS[pick]
+        st.session_state.playing = False
+
+
 def _toggle_play():
     st.session_state.playing = not st.session_state.get("playing", False)
     if st.session_state.playing and st.session_state.t_end == ends[-1]:
@@ -248,6 +271,9 @@ with st.sidebar:
               type="primary" if not playing else "secondary", width="stretch",
               help="Advances time by 500 h every few seconds. The graph is re-learned, the risk re-forecast and "
                    f"the advice updated at every step. Tip: start before hour 10,000 to see {TXT['fault_long']}.")
+    st.segmented_control("⚡ Jump to a moment", list(MOMENTS), key="moment", on_change=_jump,
+                         help=f"Normal operation (hour 9,500) · right after {TXT['fault_long']} (hour 10,500) · "
+                              "after the twin has re-learned the new system (hour 13,000).")
     end = st.select_slider("⏱️ Current time (hour of operation)", options=ends, key="t_end",
                            help="The twin re-learns the causal graph from the last 3,000 hours every 500 hours.")
     m = window_models(key, end)
@@ -287,37 +313,74 @@ if playing:
     st.info(f"▶️ **Auto-play:** hour {end:,}. The twin re-learns its causal graph every 500 h. "
             "Press *Pause* in the sidebar to explore this moment.")
 
-tabs = st.tabs(["ℹ️ How it works", "📡 Live monitor", "🕸️ Causal graph", "🎛️ What-if simulator",
-                "💡 Recommendation", "🔎 Incident explainer", "💬 Ask the twin", "⚖️ Correlation vs causation",
-                "📊 Evaluation", "📁 Your data"])
+tabs = st.tabs(["ℹ️ Overview", "📡 Monitor", "🕸️ Causal graph", "🎛️ What-if", "💡 Recommend",
+                "🔎 Incidents", "💬 Ask", "⚖️ Corr. vs cause", "📊 Evaluation", "📁 Your data"])
 
 # =============================================================== 0 how it works
 with tabs[0]:
-    c1, c2 = st.columns([1.1, 1])
-    with c1:
-        st.subheader("The problem")
+    if evaluation:
+        es, gs = evaluation["effects_summary"], evaluation["graph_seeds_summary"]
+        rs = evaluation["recommendation_summary"]
+        inc = incident_accuracy(key)
+        k = st.columns(3)
+        k[0].metric("What-if error", f"{es['twin']['mae_pct_points']:.1f} pts",
+                    delta=f"normal ML: {es['naive']['mae_pct_points']:.1f} pts", delta_color="off", delta_arrow="off",
+                    help=f"Mean absolute error of predicted risk reduction vs the real {SYSTEM}, out-of-sample")
+        k[1].metric("Right direction", f"{es['twin']['sign_accuracy'] * 100:.0f}%",
+                    delta=f"normal ML: {es['naive']['sign_accuracy'] * 100:.0f}%", delta_color="off", delta_arrow="off",
+                    help="Share of what-if questions where the twin correctly says whether a change helps or hurts")
+        k[2].metric("Graph accuracy (F1)", f"{gs['f1']:.2f}",
+                    help=f"Causal-graph recovery on 5 random {SYSTEM}s: precision {gs['precision']:.2f}, "
+                         f"recall {gs['recall']:.2f}")
+        k = st.columns(3)
+        k[0].metric("Predicted vs real", f"−{rs['mean_predicted'] * 100:.1f}% / −{rs['mean_true'] * 100:.1f}%",
+                    help=f"Average risk reduction of the {rs['n']} recommended actions: twin prediction / real {SYSTEM}")
+        if inc:
+            k[1].metric("Incident causes found", f"{inc['top_lever_agreement'] * 100:.0f}%",
+                        delta=f"error {inc['pn_mae_pct_points']:.1f} pts", delta_color="off", delta_arrow="off",
+                        help=f"Past {EVENTS}: the twin names the same controllable root cause as the ground truth")
+        k[2].metric("Tests vs ground truth", f"{len(evaluation['effects'])}",
+                    delta=f"+ {rs['n']} recommendations", delta_color="off", delta_arrow="off",
+                    help=f"What-if questions checked against the real (simulated) {SYSTEM}, all out-of-sample")
+
+    st.subheader("Same question, two answers")
+    _corr, _imp, rank0, rows0, _auc = corr_vs_cause(key, end)
+    by = {r["variable"]: r for r in rows0}
+    sym, fb = TXT["symptom"], TXT["feedback"]
+    rec0, _, _ = cached_recommendation(key, end, target)
+    lines_bad, lines_good = [], []
+    if sym in by:
+        r = by[sym]
+        lines_bad.append((f"Ranks <b>{sym}</b> #{rank0[sym]} as a warning sign and claims <b>{r['label']}</b> "
+                          f"changes risk by <b>{pct(-r['naive'])}</b>", f"real: {pct(-r['true'])}"))
+        lines_good.append((f"<b>{sym}</b> is a symptom with no causal path to {TARGET}: "
+                           f"<b>{r['label']}</b> → <b>{pct(-r['twin'])}</b>", f"real: {pct(-r['true'])} ✓"))
+    if fb in by:
+        r = by[fb]
+        lines_bad.append((f"Sees <b>{fb}</b> rise together with {EVENTS}, so it predicts <b>{r['label']}</b> "
+                          f"changes risk by <b>{pct(-r['naive'])}</b>", f"real: {pct(-r['true'])}"))
+        lines_good.append((f"Models the feedback loop around <b>{fb}</b>: <b>{r['label']}</b> → "
+                           f"<b>{pct(-r['twin'])}</b>", f"real: {pct(-r['true'])} ✓"))
+    lines_bad.append(("Can say <i>that</i> risk is high, but has no way to say <i>what to change</i>", "no action"))
+    if rec0.best:
+        tr0 = true_effect(key, end, tuple(rec0.best.variables.items()))
+        lines_good.append((f"Recommends the smallest effective change: <b>{rec0.best.label()}</b> → "
+                           f"<b>{pct(-rec0.best.reduction)}</b> risk", f"real: {pct(-tr0['reduction'])} ✓"))
+
+    def _card(cls, title, lines):
+        body = "".join(f'<div class="ct-line"><span>{t}</span><span class="ct-tag">{g}</span></div>' for t, g in lines)
+        return f'<div class="{cls}"><h4>{title}</h4>{body}</div>'
+
+    st.markdown('<div class="ct-vs">' + _card("ct-bad", "❌ Normal ML (learns correlations)", lines_bad)
+                + _card("ct-good", "✅ CausalTwin (learns cause and effect)", lines_good) + "</div>",
+                unsafe_allow_html=True)
+    st.caption(f"Live numbers for hour {end:,}. “Real” = the simulated {SYSTEM} re-run with the change applied "
+               "(ground truth, hidden from both models).")
+    with st.expander("The problem in more detail, and who it is for"):
         st.markdown(TXT["problem"])
         st.markdown(f"**Who uses it:** {TXT['users']}")
-    with c2:
-        st.subheader("Why you can trust it")
-        if evaluation:
-            es = evaluation["effects_summary"]
-            gs = evaluation["graph_seeds_summary"]
-            rs = evaluation["recommendation_summary"]
-            a, b = st.columns(2)
-            a.metric("What-if error, CausalTwin", f"{es['twin']['mae_pct_points']:.1f} pts",
-                     help=f"Mean absolute error of predicted risk reduction vs the real {SYSTEM}, out-of-sample")
-            b.metric("What-if error, naive ML", f"{es['naive']['mae_pct_points']:.1f} pts")
-            a.metric("Correct direction (helps / hurts)", f"{es['twin']['sign_accuracy'] * 100:.0f}%",
-                     delta=f"naive ML: {es['naive']['sign_accuracy'] * 100:.0f}%", delta_color="off", delta_arrow="off")
-            b.metric(f"Causal graph F1 (5 random {SYSTEM}s)", f"{gs['f1']:.2f}",
-                     help=f"precision {gs['precision']:.2f}, recall {gs['recall']:.2f}")
-            a.metric("Recommended actions: predicted", f"−{rs['mean_predicted'] * 100:.1f}% risk")
-            b.metric(f"… real effect in the {SYSTEM}", f"−{rs['mean_true'] * 100:.1f}% risk")
-            st.caption(f"Ground truth comes from re-running the simulated {SYSTEM} with the intervention applied. "
-                       f"{len(evaluation['effects'])} what-if tests, {rs['n']} recommendations, all out-of-sample.")
-        st.info("**Demo path (3 min):** Live monitor → Recommendation → What-if (press *Verify*) → "
-                "Correlation vs causation → move the time slider past hour 10,000 and watch the graph change.")
+    st.info("**Demo path (3 min):** Overview → Recommend (press *Verify*) → Incidents → Correlation vs cause → "
+            "sidebar ⚡ *Fault hits* and watch the graph change.")
 
     st.subheader("Pipeline")
     st.graphviz_chart("""digraph P { rankdir=LR; bgcolor="transparent"; nodesep=0.3; ranksep=0.35;
@@ -347,8 +410,11 @@ with tabs[1]:
         cols = st.multiselect("Signals", [v for v in VARS if v != TARGET], default=TXT["default_sensors"],
                               key=f"sensors_{key}")
         if cols:
-            st.plotly_chart(viz.sensor_history(df, cols, TARGET, end), width="stretch")
-            st.caption(f"Last 7 days. Red dots = {EVENTS}.")
+            st.plotly_chart(viz.sensor_history(df, cols, TARGET, end,
+                                               marks=[(SC.regime_change_at, f"⚡ {TXT['fault']} (hidden)")]),
+                            width="stretch")
+            st.caption(f"Last 7 days. Red dots = {EVENTS}. Orange line = when {TXT['fault_long']} started "
+                       "(ground truth, never shown to the AI).")
     with c2:
         new = None
         if rec.best:
@@ -387,8 +453,25 @@ with tabs[2]:
         st.markdown(f"**Parents of {TARGET}:** " + ", ".join(
             f"`{p}` (t−{lag}h)" for p, lag in m["graph"].parents(TARGET)))
     with c1:
+        rec_g, _, _ = cached_recommendation(key, end, target)
+        rec_vars = list(rec_g.best.variables) if rec_g.best else []
+        path = []
+        if rec_vars:
+            se = m["graph"].summary_edges()
+            paths = m["graph"].paths_to(rec_vars[0], TARGET)
+            if paths:
+                path = max(paths, key=lambda pth: np.prod([abs(se[(pth[i], pth[i + 1])]["strength"])
+                                                          for i in range(len(pth) - 1)]))
         st.graphviz_chart(viz.graph_dot(m["graph"], TARGET, list(ACTIONABLE), truth, m["conf"],
-                                        show_clock=show_clock), width="stretch")
+                                        show_clock=show_clock, recommended=rec_vars, highlight=path),
+                          width="stretch")
+        if not show_truth:
+            st.markdown(
+                "<span style='color:#2563EB'>━━</span> causal path to the target &nbsp;·&nbsp; "
+                "<span style='color:#94A3B8'>╌╌</span> no path to the target &nbsp;·&nbsp; "
+                "<span style='color:#D97706'>━━ ★</span> recommended lever and its strongest causal chain &nbsp;·&nbsp; "
+                "<span style='color:#F97316'>▢</span> dashed orange box = symptom / decoy",
+                unsafe_allow_html=True)
     st.plotly_chart(viz.dynamic_heatmap(rolling["windows"], TARGET), width="stretch")
     st.caption(TXT["heatmap_caption"])
     with st.expander("Learned structural equations (the twin's mechanisms)"):
@@ -448,11 +531,38 @@ with tabs[3]:
 # =============================================================== 4 recommendation
 with tabs[4]:
     rec, rec_text, rcs = cached_recommendation(key, end, target)
+    if rec.best:
+        k = st.columns(3)
+        k[0].metric("Risk now", f"{rec.risk_before * 100:.1f}% / h",
+                    help=f"Average hourly probability of a {TXT['event']} over the next 24 h")
+        after = rec.risk_before * (1 - rec.best.reduction)
+        rng_txt = ""
+        if rec.best.ci:
+            lo_r, hi_r = rec.risk_before * (1 - max(rec.best.ci)), rec.risk_before * (1 - min(rec.best.ci))
+            rng_txt = f"range {lo_r * 100:.1f}–{hi_r * 100:.1f}%"
+        k[1].metric("Risk after the action", f"{after * 100:.1f}% / h", delta=rng_txt or None, delta_color="off",
+                    delta_arrow="off", help="90% range from 10 twins re-learned on resampled data (bootstrap)")
+        k[2].metric("Confidence", rec.best.confidence or "–",
+                    help="High / Medium / Low from how consistently the bootstrap twins agree")
     with st.container(border=True):
         st.markdown(rec_text)
+        if rec.best:
+            se = m["graph"].summary_edges()
+            v0 = list(rec.best.variables)[0]
+            paths = m["graph"].paths_to(v0, TARGET)
+            if paths:
+                pth = max(paths, key=lambda q: np.prod([abs(se[(q[i], q[i + 1])]["strength"])
+                                                       for i in range(len(q) - 1)]))
+                links = [f"{pth[i]} → {pth[i + 1]} **{m['conf'].get((pth[i], pth[i + 1]), 0) * 100:.0f}%**"
+                         for i in range(len(pth) - 1)]
+                st.markdown("**Confidence in each link of that chain** (share of 10 bootstrap re-discoveries that "
+                            "find it): " + " · ".join(links))
     c1, c2 = st.columns([1.3, 1])
     with c1:
         st.plotly_chart(viz.effect_curves(rec.curves, target), width="stretch")
+        useless = [(f"{v} (even −/+{ACTIONABLE[v]['max_pct']}%)", ACTIONABLE[v]["max_pct"] * ACTIONABLE[v]["cost_per_pct"])
+                   for v in (rec.negligible or []) if v in ACTIONABLE]
+        st.plotly_chart(viz.candidates_chart(rec.candidates, rec.best, target, useless), width="stretch")
     with c2:
         st.markdown(f"**Ranked candidates** (cost = size × business cost per %; {TXT['cost_note']})")
         st.dataframe(pd.DataFrame([{"action": c.label(), "predicted risk reduction": f"−{c.reduction * 100:.0f}%",
@@ -780,6 +890,12 @@ with tabs[9]:
                     ev_cols = list(X.columns)
                     st.success("Added event signals: " + ", ".join(
                         f"`{c}` ({int((X[c] != 0).sum())} time steps)" for c in ev_cols))
+                    plain_num = [c for c in u.columns if pd.api.types.is_numeric_dtype(u[c])
+                                 and c not in ev_cols and c != tcol]
+                    show = st.multiselect("Signals to show with the events", plain_num, default=plain_num[:3],
+                                          key="ev_show")
+                    if show and pd.api.types.is_numeric_dtype(u[tcol]):
+                        st.plotly_chart(viz.series_with_events(u, show, tcol, ev_cols), width="stretch")
                 except ValueError as ex:
                     st.error(str(ex))
         num = [c for c in u.columns if pd.api.types.is_numeric_dtype(u[c])]

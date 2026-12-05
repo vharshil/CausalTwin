@@ -89,7 +89,7 @@ STORIES: Dict[str, dict] = {
         "badge": "🏭 Predictive maintenance · industrial motor + cooling loop",
         "hero": "Finds <b>why</b> a machine is failing, simulates <b>what-if</b> interventions, and recommends the "
                 "<b>smallest change</b> that prevents the failure, instead of only predicting it.",
-        "system": "plant",
+        "system": "plant", "symptom": "vibration", "feedback": "pump_speed",
         "event": "trip", "events": "trips", "risk_name": "Failure risk",
         "ok": "Plant condition: normal operation",
         "bad": "Plant condition: cooling fan FAILED at hour 10,000",
@@ -130,7 +130,7 @@ STORIES: Dict[str, dict] = {
         "hero": "Finds <b>why</b> deliveries are running late, simulates <b>what-if</b> decisions (staff, vans, stock, "
                 "express), and recommends the <b>smallest change</b> that keeps the delivery promise, instead of "
                 "only predicting the next breach.",
-        "system": "hub",
+        "system": "hub", "symptom": "complaints", "feedback": "expedite_rate",
         "event": "SLA breach", "events": "SLA breaches", "risk_name": "Late-delivery risk",
         "ok": "Hub condition: contracted carrier running normally",
         "bad": "Hub condition: carrier STRIKE since hour 10,000 (backup fleet in daytime traffic)",

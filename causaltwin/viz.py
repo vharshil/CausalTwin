@@ -20,7 +20,8 @@ FONT = "Plus Jakarta Sans, sans-serif"
 
 def graph_dot(graph: CausalGraph, target: str, actionable: List[str],
               truth: Optional[Set[Tuple[str, str]]] = None, conf: Optional[Dict] = None,
-              highlight: Optional[List[str]] = None, show_clock: bool = True) -> str:
+              highlight: Optional[List[str]] = None, show_clock: bool = True,
+              recommended: Optional[List[str]] = None) -> str:
     """Graphviz description of the causal graph.
     If `truth` is given, edges are coloured: green = correct, orange = spurious,
     red dashed = missed."""
@@ -34,15 +35,24 @@ def graph_dot(graph: CausalGraph, target: str, actionable: List[str],
          'node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, '
          'color="#D6E0F5", fillcolor="#F7F9FF", fontcolor="#0B1B3F"];',
          'edge [fontname="Helvetica", fontsize=9, color="#475569", arrowsize=0.7];']
+    anc = set(graph.ancestors(target))
+    rec = set(recommended or [])
     for v in nodes:
         attrs = []
         if v == target:
             attrs += ['fillcolor="#FEE2E2"', 'color="#EF4444"', 'penwidth=2', 'fontcolor="#B91C1C"']
-        elif v in actionable:
-            attrs += ['fillcolor="#E8F0FF"', 'color="#2563EB"', 'penwidth=1.6']
+        elif v in rec:
+            attrs += ['fillcolor="#FEF3C7"', 'color="#D97706"', 'penwidth=3.2', 'fontcolor="#92400E"']
         elif v in TIME_VARS:
             attrs += ['style="rounded,dashed"', 'fontcolor="#64748B"', 'fillcolor="white"']
-        label = v.replace("_", " ") + ("\\n(lever)" if v in actionable else "")
+        elif v not in anc:      # no causal path to the target: symptom or confounded signal
+            attrs += ['style="rounded,filled,dashed"', 'fillcolor="#FFF7ED"', 'color="#F97316"', 'fontcolor="#9A3412"']
+        elif v in actionable:
+            attrs += ['fillcolor="#E8F0FF"', 'color="#2563EB"', 'penwidth=1.6']
+        tag = "\\n★ recommended" if v in rec else ("\\n(lever)" if v in actionable else "")
+        if v not in anc and v != target and v not in TIME_VARS:
+            tag += "\\nno path to " + target.replace("_", " ")
+        label = v.replace("_", " ") + tag
         if v in TIME_VARS:
             label = "clock\\n" + v.split("_")[1]
         L.append(f'"{v}" [label="{label}", {", ".join(attrs)}];' if attrs else f'"{v}" [label="{label}"];')
@@ -54,12 +64,15 @@ def graph_dot(graph: CausalGraph, target: str, actionable: List[str],
         c = conf.get((a, b)) if conf else e.get("confidence")
         if c is not None:
             lab += f' · {c * 100:.0f}%'
-        color = "#475569"
-        style = "solid"
+        on_path = b == target or b in anc
+        color = C_TWIN if on_path else "#94A3B8"
+        style = "solid" if on_path else "dashed"
+        if not on_path:
+            w = max(1.0, w * 0.6)
         if truth is not None:
             color = "#2F9E44" if (a, b) in truth else "#F08C00"
         if (a, b) in hl:
-            color, w = C_TWIN, w + 2
+            color, w = "#D97706", w + 2
         L.append(f'"{a}" -> "{b}" [label="{lab}", penwidth={w:.1f}, color="{color}", style={style}];')
     if truth is not None:
         for (a, b) in sorted(truth - set(edges)):
@@ -109,7 +122,8 @@ def risk_forecast(base: dict, new: Optional[dict] = None, new_label: str = "With
     return _layout(fig, "Failure-risk forecast, next 24 h (bands = 10–90% of simulated futures)")
 
 
-def sensor_history(df, cols: List[str], target: str, now: int, hours: int = 168) -> go.Figure:
+def sensor_history(df, cols: List[str], target: str, now: int, hours: int = 168,
+                   marks: Optional[List[Tuple[float, str]]] = None) -> go.Figure:
     from plotly.subplots import make_subplots
     d = df.iloc[max(now - hours, 0):now]
     fig = make_subplots(rows=len(cols), cols=1, shared_xaxes=True, vertical_spacing=0.03,
@@ -121,6 +135,10 @@ def sensor_history(df, cols: List[str], target: str, now: int, hours: int = 168)
         fig.add_trace(go.Scatter(x=ev["hour"], y=ev[c], mode="markers", marker=dict(color=C_RISK, size=5),
                                  name="failure", showlegend=(i == 1)), row=i, col=1)
     fig.update_annotations(font_size=11)
+    for x, lab in marks or []:
+        if d["hour"].iloc[0] <= x <= d["hour"].iloc[-1]:
+            fig.add_vline(x=x, line_dash="dash", line_color="#D97706", line_width=2,
+                          annotation_text=lab, annotation_position="top left", annotation_font_color="#92400E")
     return _layout(fig, "", height=110 * len(cols) + 40)
 
 
@@ -226,3 +244,50 @@ def incident_hazard(row: dict, event_hour: int) -> go.Figure:
     fig.update_xaxes(title="hour")
     fig.update_yaxes(title="probability of the event that hour (%)", rangemode="tozero")
     return _layout(fig, "Last 24 h: actual vs counterfactual (same luck)", height=320)
+
+
+def candidates_chart(cands, best, target_reduction: float, useless=None) -> go.Figure:
+    """Every candidate action: business cost vs predicted risk reduction. The smallest-cost action that
+    reaches the target is the recommendation."""
+    fig = go.Figure()
+    for ok, name, col in [(True, "reaches the target", C_TWIN), (False, "not enough", "#94A3B8")]:
+        cs = [c for c in cands if c.meets_target == ok]
+        fig.add_trace(go.Scatter(x=[c.cost for c in cs], y=[c.reduction * 100 for c in cs], mode="markers",
+                                 name=name, marker=dict(color=col, size=11, opacity=0.85),
+                                 text=[c.label() for c in cs], hovertemplate="%{text}<br>cost %{x:.1f}<br>−%{y:.0f}% risk<extra></extra>"))
+    if useless:
+        fig.add_trace(go.Scatter(x=[u[1] for u in useless], y=[0.0] * len(useless), mode="markers+text",
+                                 name="no causal effect", text=[u[0] for u in useless], textposition="top center",
+                                 marker=dict(symbol="x", size=12, color=C_NAIVE), textfont=dict(size=10, color="#9A3412")))
+    if best is not None:
+        fig.add_trace(go.Scatter(x=[best.cost], y=[best.reduction * 100], mode="markers+text", name="chosen",
+                                 marker=dict(symbol="star", size=22, color="#D97706", line=dict(color="#92400E", width=1)),
+                                 text=[best.label()], textposition="bottom right", textfont=dict(size=11)))
+    fig.add_hline(y=target_reduction * 100, line_dash="dash", line_color=C_RISK,
+                  annotation_text=f"target −{target_reduction * 100:.0f}%", annotation_position="top left")
+    fig.update_xaxes(title="business cost of the action (size × cost per %)", rangemode="tozero")
+    fig.update_yaxes(title="predicted risk reduction (%)", rangemode="tozero")
+    return _layout(fig, "Why this action: the cheapest one that reaches the target", height=340)
+
+
+EVENT_COLORS = ["#D97706", "#7C3AED", "#0EA5E9", "#EC4899", "#64748B"]
+
+
+def series_with_events(d, cols: List[str], time_col: str, event_cols: List[str], last: int = 336) -> go.Figure:
+    """Time series (stacked) with the event log drawn as markers on the same timeline."""
+    from plotly.subplots import make_subplots
+    d = d.tail(last)
+    fig = make_subplots(rows=len(cols), cols=1, shared_xaxes=True, vertical_spacing=0.04,
+                        subplot_titles=[c.replace("_", " ") for c in cols])
+    for i, c in enumerate(cols, start=1):
+        fig.add_trace(go.Scatter(x=d[time_col], y=d[c], line=dict(color=C_TWIN if i % 2 else C_ALT, width=1.4),
+                                 name=c, showlegend=False), row=i, col=1)
+    for k, e in enumerate(event_cols):
+        hits = d[d[e] != 0]
+        for j, x in enumerate(hits[time_col]):
+            fig.add_vline(x=x, line_dash="dot", line_width=1.2, line_color=EVENT_COLORS[k % len(EVENT_COLORS)])
+        fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", name=e.replace("event_", "⚑ "),
+                                 line=dict(color=EVENT_COLORS[k % len(EVENT_COLORS)], dash="dot")))
+    fig.update_annotations(font_size=11)
+    return _layout(fig, "Signals with the event log on the same timeline (last two weeks)",
+                   height=110 * len(cols) + 80)

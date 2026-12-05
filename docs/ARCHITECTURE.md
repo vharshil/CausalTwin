@@ -99,6 +99,28 @@ if the lower bound > 10% and > 90% of twins agree.
   level. Rank by how much risk that removes. This answers "why is risk high *now*?" with interventions, not correlations.
 - **Will not help:** levers whose effect curve is flat. Each is explained as "only correlated: driven by X, no causal path".
 
+## 5b. Incident explainer, rung 3 (counterfactuals): `twin.counterfactual`, `explain.explain_incident`
+
+Question: *for this one past failure, would it have been avoided if cause X had stayed normal?*
+1. **Abduction:** for each learned equation and each of the 24 hours before the event, the residual
+   (observed − predicted from observed causes) is that hour's luck. Keep it.
+2. **Action:** set X to its typical level (window median) in those hours.
+3. **Prediction:** replay the equations with the same residuals and compute the event's hazard in its hour.
+
+The event is drawn as `u < hazard`. Given it happened, `u ~ Uniform(0, h_actual)`, so the probability it would still
+happen is `min(h_cf, h_actual) / h_actual`, and the **probability of necessity** is one minus that (exact under
+monotonicity). Causes are labelled controllable lever / upstream cause / intermediate (mechanism) / decoy.
+
+**Ground truth:** `scenario.GroundTruthReplay` re-runs the simulator from a snapshot (state + random-number generator
+state, saved every 250 h) with the identical random stream and X held typical. Without intervention it reproduces the
+recorded data exactly. `scripts/eval_incidents.py` scores 54 incidents per system (see README).
+
+## 5c. Event logs: `events.py`
+
+An event log (time, event name, optional value) becomes one column per event type: events are placed on the last time
+step at or before them (numeric hours or dates), summing values or counting events. In the dashboard events can be
+declared external (nothing in the data may cause them), and PCMCI tests them like any variable.
+
 ## 6. Evaluation: `evaluation.py`, `scripts/precompute.py`
 
 - **Out-of-sample:** the twin learned from window [t−3000, t) is tested at random hours t+24 … t+500.

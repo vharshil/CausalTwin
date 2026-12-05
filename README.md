@@ -82,6 +82,28 @@ At hour 10,000 a hidden **carrier strike** forces a backup fleet into daytime tr
 459 what-if questions and 51 recommendations. Reproduce with `python scripts/precompute.py --scenario logistics`.
 Choose the system in the dashboard's sidebar.
 
+## Why did *this* failure happen? The Incident explainer (rung 3 of the ladder of causation)
+
+Most AI stops at **prediction** ("82% failure risk"). What-if analysis reaches **intervention** ("what if load were 7%
+lower?"). CausalTwin also answers the hardest question, a **counterfactual** about one specific past event:
+*"Would the trip at 14:00 have been avoided if load had stayed normal?"*
+
+For any past failure, the twin (1) infers the noise, the "luck", that produced what actually happened (abduction),
+(2) holds one cause at its typical level for the 24 h before (action), and (3) replays those hours with the same luck
+(prediction). The result is the **probability of necessity**: the chance the event would have been avoided. It separates
+**root causes** (controllable levers, upstream causes) from **mechanisms** (intermediate variables) and **decoys** (0%).
+
+Because the system is simulated, every explanation can be checked against the real system, replayed with **exactly
+the same random numbers** and the cause held normal.
+
+| Incident explainer vs ground truth (54 past incidents per system) | Factory | Logistics |
+|---|---|---|
+| Error of "chance it would have been avoided" (mean abs., pts) | **3.7** | **0.7** |
+| Top controllable cause identified correctly | **100%** | **98%** |
+| Top cause overall identified correctly | **89%** | **100%** |
+
+Reproduce with `python scripts/eval_incidents.py`.
+
 ## Architecture
 
 ```mermaid
@@ -105,6 +127,8 @@ flowchart LR
 | 5 | Confidence & explanation | `causaltwin/explain.py` | Bootstrap intervals, confidence label, strongest causal chain, *interventional* root-cause ranking, list of changes that will **not** help. |
 | – | Baseline | `causaltwin/baseline.py` | Gradient boosting + permutation importance + naive what-if, for comparison. |
 | – | Evaluation | `causaltwin/evaluation.py` | Predicted vs true effects, recommendation accuracy, graph precision/recall. |
+| 6 | Incident explainer | `twin.py` (`counterfactual`), `explain.py` (`explain_incident`), `scenario.py` (`GroundTruthReplay`) | Rung 3: for one past failure, the probability it would have been avoided had each cause stayed normal (abduction → action → prediction), verified by replaying the simulator with the same random numbers. |
+| – | Event logs | `causaltwin/events.py` | Irregular event logs (maintenance, deploys, campaigns) turned into per-step signals and tested like any variable. |
 | – | Ask the twin | `causaltwin/assistant.py` | Offline plain-English questions ("what if I reduce load by 5%?", "why is risk high?") answered by the twin, with a causal chain and one-click ground-truth check. No LLM or API key. |
 | – | Dashboard | `app.py` | Streamlit app with 9 tabs, auto-play (the plant evolves live) and a business-impact panel (₹ saved). |
 
@@ -120,7 +144,7 @@ pip install -r requirements.txt
 python scripts/precompute.py                          # optional: factory data + results are in the repo (~8 min)
 python scripts/precompute.py --scenario logistics     # optional: logistics data + results (~10 min)
 streamlit run app.py
-pytest -q                                             # 15 tests
+pytest -q                                             # 23 tests
 ```
 
 ## Project structure
@@ -134,7 +158,8 @@ causaltwin/
 │   ├── discovery.py            # PCMCI, rolling windows, bootstrap
 │   ├── twin.py                 # learned structural causal model + Monte Carlo what-if
 │   ├── recommender.py          # minimal-intervention search
-│   ├── explain.py              # explanations, root causes
+│   ├── explain.py              # explanations, root causes, incident explanations (counterfactuals)
+│   ├── events.py               # event logs -> time series
 │   ├── assistant.py            # "Ask the twin" question parser
 │   ├── baseline.py             # conventional ML comparison
 │   ├── evaluation.py           # accuracy vs ground truth
@@ -144,10 +169,12 @@ causaltwin/
 ├── scripts/
 │   ├── precompute.py           # generate data + all results
 │   ├── fdr_experiment.py       # why multiple-testing correction matters
-│   └── make_sample_cloud.py    # second scenario (cloud micro-service)
-├── data/                       # generated datasets
+│   ├── eval_incidents.py       # incident explainer vs ground truth
+│   ├── make_event_samples.py   # sample time series + event log pairs
+│   └── make_sample_cloud.py    # third example (cloud micro-service)
+├── data/                       # generated datasets (+ data/samples: time series + event logs)
 ├── artifacts/                  # precomputed graphs and evaluation
-├── tests/                      # test_causaltwin.py (factory), test_logistics.py (logistics)
+├── tests/                      # factory, logistics, incident explainer + event logs
 └── docs/                       # architecture notes and screenshots
 ```
 
@@ -156,6 +183,12 @@ causaltwin/
 The **Your data** tab runs the same engine on any CSV. `data/sample_cloud_service.csv` (traffic, cache, replicas, CPU,
 latency, SLA breaches) is included. The engine finds *cache_size → cache_hit_rate → db_load → latency → SLA breach* and
 flags `error_log_rate` as a symptom that will not help.
+
+**Event logs (heterogeneous data).** Next to the time series you can upload an **event log**: one row per thing that
+happened, at any time (maintenance, deploys, campaign launches, carrier incidents), with an optional value. Each event
+is placed on its time step and tested like any other variable. Sample pairs are included for both systems in
+`data/samples/`: in the factory the engine finds `production_plan_change → load` and reports `safety_inspection` as
+having no effect; in logistics it finds `promo_plan_update → festival_promo` and ignores `app_release`.
 
 ## Assumptions and limitations
 

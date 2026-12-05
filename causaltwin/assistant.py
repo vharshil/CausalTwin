@@ -28,9 +28,22 @@ SYNONYMS: Dict[str, List[str]] = {
     "coolant_flow": ["flow", "coolant flow", "coolant_flow"],
     "motor_current": ["current", "motor current", "motor_current", "amps"],
     "motor_temp": ["motor temp", "motor_temp", "motor temperature", "temperature"],
+    # logistics scenario
+    "festival_promo": ["festival", "promo", "promos", "promotion", "promotions", "campaign", "sale", "festival_promo"],
+    "order_volume": ["orders", "order volume", "order_volume", "demand", "order intake"],
+    "staffing": ["staffing", "staff", "pickers", "picker", "workers", "headcount", "labour", "labor"],
+    "backlog": ["backlog", "queue", "pending orders"],
+    "stock_cover": ["stock cover", "stock_cover", "buffer stock", "stock", "inventory", "safety stock", "buffer"],
+    "stockout_rate": ["stockout", "stockouts", "stock-out", "stock-outs", "out of stock", "stockout_rate"],
+    "dispatch_freq": ["dispatch", "dispatches", "vans", "van departures", "departures", "trucks", "dispatch_freq"],
+    "expedite_rate": ["expedite", "expediting", "express", "expedited", "expedite_rate"],
+    "road_congestion": ["traffic", "congestion", "road congestion", "road_congestion"],
+    "delivery_delay": ["delay", "delays", "delivery delay", "lateness", "delivery_delay"],
+    "complaints": ["complaints", "complaint"],
 }
-DOWN = ["reduce", "lower", "decrease", "cut", "drop", "less", "slow", "damp", "minus", "down", "-"]
-UP = ["increase", "raise", "boost", "more", "speed up", "higher", "add", "plus", "up", "+"]
+DOWN = ["reduce", "lower", "decrease", "cut", "drop", "less", "fewer", "slow", "damp", "minus", "down",
+        "stop", "throttle", "remove", "-"]
+UP = ["increase", "raise", "boost", "more", "speed up", "higher", "add", "hire", "extra", "plus", "up", "+"]
 
 
 @dataclass
@@ -85,8 +98,9 @@ def parse(question: str, allowed: List[str]) -> Intent:
         end = vars_[i + 1][0] if i + 1 < len(vars_) else len(q)
         start = vars_[i - 1][0] if i > 0 else 0
         seg_after, seg_before = q[pos:end], q[start:pos]
-        num = re.search(r"(\d+(?:\.\d+)?)\s*(%|percent|pct)?", seg_after) or \
-            re.search(r"(\d+(?:\.\d+)?)\s*(%|percent|pct)?", seg_before)
+        num_pat = r"(\d+(?:\.\d+)?)\s*(%|percent|pct)?"
+        before = list(re.finditer(num_pat, seg_before))          # nearest number BEFORE the variable
+        num = re.search(num_pat, seg_after) or (before[-1] if before else None)
         mag = float(num.group(1)) / 100 if num else 0.10
         if not num:
             notes.append(f"no size given for {var}, assumed 10%")
@@ -101,7 +115,7 @@ def _pct(x: float) -> str:
 
 
 def answer_whatif(twin: CausalTwin, history: pd.DataFrame, changes: Dict[str, float],
-                  units: Dict[str, str], horizon: int = 24) -> Dict[str, object]:
+                  units: Dict[str, str], horizon: int = 24, risk_name: str = "failure risk") -> Dict[str, object]:
     iv = {v: {"kind": "scale", "value": x} for v, x in changes.items()}
     eff = twin.effect(history, iv, horizon)
     g = twin.graph
@@ -109,7 +123,7 @@ def answer_whatif(twin: CausalTwin, history: pd.DataFrame, changes: Dict[str, fl
     red = eff["relative_reduction"]
     desc = " and ".join(f"{'increase' if x > 0 else 'reduce'} **{v}** by {abs(x) * 100:.1f}%"
                         for v, x in changes.items())
-    lines = [f"If you {desc}, the twin predicts failure risk changes by **{_pct(-red)}** "
+    lines = [f"If you {desc}, the twin predicts {risk_name} changes by **{_pct(-red)}** "
              f"({eff['risk_before'] * 100:.1f}% → {eff['risk_after'] * 100:.1f}% per hour, next {horizon} h)."]
     for v in changes:
         paths = g.paths_to(v, tgt)

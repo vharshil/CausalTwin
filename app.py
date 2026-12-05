@@ -16,7 +16,7 @@ from causaltwin.baseline import CorrelationalBaseline
 from causaltwin.discovery import CausalGraph, DiscoveryConfig, attach_confidence, diff_graphs, discover
 from causaltwin.explain import explain_recommendation, root_causes
 from causaltwin.recommender import recommend
-from causaltwin.simulator import ACTIONABLE, UNITS, FactorySimulator
+from causaltwin.stories import STORIES
 from causaltwin.twin import TIME_VARS, CausalTwin, add_time_features
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -73,19 +73,41 @@ button[kind="primary"] {background: linear-gradient(120deg, #1D4ED8, #3B82F6); b
 """, unsafe_allow_html=True)
 
 
+# =============================================================== scenario choice
+def _on_scenario_change():
+    for k in ["last_verify", "ask_q", "ask_ex", "playing"]:
+        st.session_state.pop(k, None)
+
+
+with st.sidebar:
+    st.header("System")
+    key = st.radio("Which system should the twin analyse?", list(S.SCENARIOS), key="scenario",
+                   format_func=lambda k: STORIES[k]["label"], on_change=_on_scenario_change,
+                   label_visibility="collapsed")
+SC = S.SCENARIOS[key]
+TXT = STORIES[key]
+ACTIONABLE, UNITS, TARGET, VARS = SC.actionable, SC.units, SC.target, SC.vars
+SYSTEM, EVENTS = TXT["system"], TXT["events"]
+
+
+def cap(x: str) -> str:
+    return x[:1].upper() + x[1:]
+
+
 # =============================================================== data + models
-@st.cache_data(show_spinner="Loading plant data …")
-def load_demo():
-    dpath = os.path.join(ROOT, "data", "factory.csv")
+@st.cache_data(show_spinner="Loading data …")
+def load_demo(key: str):
+    sc = S.SCENARIOS[key]
+    dpath = os.path.join(ROOT, "data", sc.files["data"])
     if not os.path.exists(dpath):
-        st.error("Data not found. Run `python scripts/precompute.py` once, then restart the app.")
+        st.error(f"Data not found. Run `python scripts/precompute.py --scenario {key}` once, then restart the app.")
         st.stop()
     df = pd.read_csv(dpath)
-    hidden = pd.read_csv(os.path.join(ROOT, "data", "factory_hidden.csv"))
-    with open(os.path.join(ROOT, "artifacts", "rolling.json")) as f:
+    hidden = pd.read_csv(os.path.join(ROOT, "data", sc.files["hidden"]))
+    with open(os.path.join(ROOT, "artifacts", sc.files["rolling"])) as f:
         rolling = json.load(f)
     ev = None
-    epath = os.path.join(ROOT, "artifacts", "evaluation.json")
+    epath = os.path.join(ROOT, "artifacts", sc.files["evaluation"])
     if os.path.exists(epath):
         with open(epath) as f:
             ev = json.load(f)
@@ -93,43 +115,45 @@ def load_demo():
 
 
 @st.cache_resource(show_spinner="Learning the causal twin for this window …")
-def window_models(end: int):
-    df, _, rolling, _ = load_demo()
+def window_models(key: str, end: int):
+    sc = S.SCENARIOS[key]
+    df, _, rolling, _ = load_demo(key)
     w = next(x for x in rolling["windows"] if x["end"] == end)
     win = df.iloc[w["start"]:w["end"]]
     conf = S.edge_confidence(w["boot"])
     g = attach_confidence(CausalGraph.from_dict(w["graph"]), conf)
-    twin = S.fit_twin(g, win)
-    bts = S.boot_twins(win, w["boot"])
+    twin = sc.fit_twin(g, win)
+    bts = sc.boot_twins(win, w["boot"])
     return {"window": w, "graph": g, "conf": conf, "twin": twin, "boot": bts, "win": win}
 
 
 @st.cache_resource(show_spinner="Training the conventional ML baseline …")
-def baseline_model(end: int):
-    return S.fit_baseline(window_models(end)["win"])
+def baseline_model(key: str, end: int):
+    return S.SCENARIOS[key].fit_baseline(window_models(key, end)["win"])
 
 
-def sim() -> FactorySimulator:
-    return FactorySimulator(regime_change_at=10000)
+def sim():
+    return SC.sim()
 
 
 @st.cache_data(show_spinner="Searching for the smallest intervention …")
-def cached_recommendation(end: int, target: float):
-    m = window_models(end)
-    df = load_demo()[0]
+def cached_recommendation(key: str, end: int, target: float):
+    sc = S.SCENARIOS[key]
+    m = window_models(key, end)
+    df = load_demo(key)[0]
     hist = df.iloc[end - 6:end]
-    rec = recommend(m["twin"], hist, ACTIONABLE, target, horizon=S.HORIZON, boot_twins=m["boot"])
-    text = explain_recommendation(rec, m["twin"], hist, UNITS, S.HORIZON)
+    rec = recommend(m["twin"], hist, sc.actionable, target, horizon=S.HORIZON, boot_twins=m["boot"])
+    text = explain_recommendation(rec, m["twin"], hist, sc.units, S.HORIZON)
     rc = root_causes(m["twin"], hist, m["win"], S.HORIZON)
     return rec, text, rc
 
 
-@st.cache_data(show_spinner="Asking the plant (ground truth) …")
-def true_effect(end: int, items: tuple, n: int = 2000):
-    hidden = load_demo()[1]
+@st.cache_data(show_spinner="Asking the real system (ground truth) …")
+def true_effect(key: str, end: int, items: tuple, n: int = 2000):
+    hidden = load_demo(key)[1]
     t = end - 1
     row = hidden.iloc[t].to_dict()
-    s = sim()
+    s = S.SCENARIOS[key].sim()
     base = s.risk(row, t, S.HORIZON, n)
     iv = {v: {"kind": "scale", "value": x} for v, x in items if abs(x) > 1e-9}
     new = s.risk(row, t, S.HORIZON, n, iv) if iv else base
@@ -143,38 +167,32 @@ def pct(x: float) -> str:
     return "0%" if v == 0 else f"{v:+d}%"
 
 
-STANDARD_CHANGES = [("load", -0.07), ("pump_speed", +0.10), ("vibration", -0.20), ("humidity", -0.20)]
-
-
 @st.cache_data(show_spinner="Comparing correlation with causation …")
-def corr_vs_cause(end: int):
-    m = window_models(end)
-    bl = baseline_model(end)
-    df = load_demo()[0]
+def corr_vs_cause(key: str, end: int):
+    m = window_models(key, end)
+    bl = baseline_model(key, end)
+    df = load_demo(key)[0]
     hist = df.iloc[end - 6:end]
     recent = df.iloc[end - S.HORIZON:end]
     corr = bl.correlations(m["win"])
     imp = bl.importance
     rank = {v: i + 1 for i, v in enumerate(sorted(imp, key=lambda k: -imp[k]))}
     rows = []
-    for v, x in STANDARD_CHANGES:
+    for v, x in STORIES[key]["standard_changes"]:
         iv = {v: {"kind": "scale", "value": x}}
         rows.append({"label": f"{v} {x:+.0%}", "variable": v,
                      "naive": bl.what_if(recent, iv)["relative_reduction"],
                      "twin": m["twin"].effect(hist, iv, S.HORIZON)["relative_reduction"],
-                     "true": true_effect(end, ((v, x),))["reduction"]})
+                     "true": true_effect(key, end, ((v, x),))["reduction"]})
     return corr, imp, rank, rows, bl.auc
 
 
 # =============================================================== header + sidebar
-df, hidden, rolling, evaluation = load_demo()
+df, hidden, rolling, evaluation = load_demo(key)
 ends = [w["end"] for w in rolling["windows"]]
 
-st.markdown('<div class="ct-hero"><span class="ct-brand">🧭 Causal AI for predictive maintenance</span>'
-            '<h1>CausalTwin</h1>'
-            '<p>Finds <b>why</b> a machine is failing, simulates <b>what-if</b> interventions, and recommends the '
-            '<b>smallest change</b> that prevents the failure, instead of only predicting it.</p></div>',
-            unsafe_allow_html=True)
+st.markdown(f'<div class="ct-hero"><span class="ct-brand">{TXT["badge"]}</span>'
+            f'<h1>CausalTwin</h1><p>{TXT["hero"]}</p></div>', unsafe_allow_html=True)
 
 # ---- auto-play: time advances by itself, one re-learning step (500 h) per tick
 if "t_end" not in st.session_state:
@@ -196,13 +214,13 @@ def _toggle_play():
 with st.sidebar:
     st.header("Controls")
     playing = st.session_state.get("playing", False)
-    st.button("⏸️ Pause" if playing else "▶️ Auto-play (watch the plant evolve)", on_click=_toggle_play,
+    st.button("⏸️ Pause" if playing else f"▶️ Auto-play (watch the {SYSTEM} evolve)", on_click=_toggle_play,
               type="primary" if not playing else "secondary", width="stretch",
               help="Advances time by 500 h every few seconds. The graph is re-learned, the risk re-forecast and "
-                   "the advice updated at every step. Tip: start before hour 10,000 to see the fan failure.")
+                   f"the advice updated at every step. Tip: start before hour 10,000 to see {TXT['fault_long']}.")
     end = st.select_slider("⏱️ Current time (hour of operation)", options=ends, key="t_end",
                            help="The twin re-learns the causal graph from the last 3,000 hours every 500 hours.")
-    m = window_models(end)
+    m = window_models(key, end)
     w = m["window"]
     st.caption(f"Learning window: hours {w['start']:,}–{w['end']:,} (≈{(w['end'] - w['start']) / 24:.0f} days)")
     target = st.slider("🎯 Required risk reduction", 10, 60, 30, 5, format="%d%%") / 100
@@ -210,16 +228,21 @@ with st.sidebar:
     st.markdown("**Ground truth** *(hidden from the AI)*")
     reg = sim().regime(end - 1)
     if reg == "A":
-        st.success("Plant condition: normal operation")
+        st.success(TXT["ok"])
     else:
-        st.error("Plant condition: cooling fan FAILED at hour 10,000")
+        st.error(TXT["bad"])
     st.caption("Only the demo knows this. The AI must detect changes from sensor data alone.")
     st.divider()
-    st.caption("Data: simulated industrial motor + cooling loop, 1 row per hour, 10 sensors. "
-               "Causal discovery: PCMCI (tigramite).")
+    st.caption(TXT["data_caption"])
 
 prev_end = end - S.STEP if (end - S.STEP) in ends else None
-changes = diff_graphs(window_models(prev_end)["graph"], m["graph"]) if prev_end else {"added": [], "removed": []}
+ALERT_MIN_CONF = 0.3     # only report changes that re-appear in >= 3 of 10 bootstrap re-samples
+changes = {"added": [], "removed": []}
+if prev_end:
+    pm = window_models(key, prev_end)
+    raw = diff_graphs(pm["graph"], m["graph"])
+    changes = {"added": [e for e in raw["added"] if m["conf"].get(e, 0) >= ALERT_MIN_CONF],
+               "removed": [e for e in raw["removed"] if pm["conf"].get(e, 0) >= ALERT_MIN_CONF]}
 changes = {k: [e for e in v if e[0] not in TIME_VARS] for k, v in changes.items()}
 if changes["added"] or changes["removed"]:
     msg = "🔔 **Causal structure changed since the last update.** "
@@ -234,7 +257,7 @@ if playing:
     st.info(f"▶️ **Auto-play:** hour {end:,}. The twin re-learns its causal graph every 500 h. "
             "Press *Pause* in the sidebar to explore this moment.")
 
-tabs = st.tabs(["ℹ️ How it works", "🏭 Live monitor", "🕸️ Causal graph", "🎛️ What-if simulator",
+tabs = st.tabs(["ℹ️ How it works", "📡 Live monitor", "🕸️ Causal graph", "🎛️ What-if simulator",
                 "💡 Recommendation", "💬 Ask the twin", "⚖️ Correlation vs causation", "📊 Evaluation",
                 "📁 Your data"])
 
@@ -243,15 +266,8 @@ with tabs[0]:
     c1, c2 = st.columns([1.1, 1])
     with c1:
         st.subheader("The problem")
-        st.markdown(
-            "A normal ML model says *“failure probability is 82 %”*. It cannot say **what to change**, "
-            "because it learns correlations. In this plant:\n"
-            "- **vibration** is the #1 warning sign, but it is only a *symptom* of a hot motor; damping it does nothing\n"
-            "- **pump speed** is *higher* when failures happen (a controller speeds it up when things get hot), "
-            "so a correlational model says “slow the pump down”, which makes failures *worse*\n"
-            "- **humidity** moves with the weather, which also heats the coolant, so it looks related but isn't\n\n"
-            "CausalTwin learns the **cause-and-effect graph** from the sensor history and turns it into a "
-            "simulate-able twin, so it can answer *“what happens if we change X by 7 %?”* correctly.")
+        st.markdown(TXT["problem"])
+        st.markdown(f"**Who uses it:** {TXT['users']}")
     with c2:
         st.subheader("Why you can trust it")
         if evaluation:
@@ -260,15 +276,15 @@ with tabs[0]:
             rs = evaluation["recommendation_summary"]
             a, b = st.columns(2)
             a.metric("What-if error, CausalTwin", f"{es['twin']['mae_pct_points']:.1f} pts",
-                     help="Mean absolute error of predicted risk reduction vs the real plant, out-of-sample")
+                     help=f"Mean absolute error of predicted risk reduction vs the real {SYSTEM}, out-of-sample")
             b.metric("What-if error, naive ML", f"{es['naive']['mae_pct_points']:.1f} pts")
             a.metric("Correct direction (helps / hurts)", f"{es['twin']['sign_accuracy'] * 100:.0f}%",
                      delta=f"naive ML: {es['naive']['sign_accuracy'] * 100:.0f}%", delta_color="off", delta_arrow="off")
-            b.metric("Causal graph F1 (5 random plants)", f"{gs['f1']:.2f}",
+            b.metric(f"Causal graph F1 (5 random {SYSTEM}s)", f"{gs['f1']:.2f}",
                      help=f"precision {gs['precision']:.2f}, recall {gs['recall']:.2f}")
             a.metric("Recommended actions: predicted", f"−{rs['mean_predicted'] * 100:.1f}% risk")
-            b.metric("… real effect in the plant", f"−{rs['mean_true'] * 100:.1f}% risk")
-            st.caption(f"Ground truth comes from re-running the simulated plant with the intervention applied. "
+            b.metric(f"… real effect in the {SYSTEM}", f"−{rs['mean_true'] * 100:.1f}% risk")
+            st.caption(f"Ground truth comes from re-running the simulated {SYSTEM} with the intervention applied. "
                        f"{len(evaluation['effects'])} what-if tests, {rs['n']} recommendations, all out-of-sample.")
         st.info("**Demo path (3 min):** Live monitor → Recommendation → What-if (press *Verify*) → "
                 "Correlation vs causation → move the time slider past hour 10,000 and watch the graph change.")
@@ -284,12 +300,12 @@ A->B->C->D->E->F; }""", width="stretch")
 
 # =============================================================== 1 live monitor
 with tabs[1]:
-    rec, rec_text, rcs = cached_recommendation(end, target)
+    rec, rec_text, rcs = cached_recommendation(key, end, target)
     base_roll = m["twin"].rollout(df.iloc[end - 6:end], S.HORIZON, 400)
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Failure risk (next 24 h)", f"{rec.risk_before * 100:.1f}% / h",
-              help="Average hourly probability of a trip over the next 24 h, from the causal twin")
-    k2.metric("Expected trips next 24 h", f"{rec.risk_before * S.HORIZON:.1f}")
+    k1.metric(f"{TXT['risk_name']} (next 24 h)", f"{rec.risk_before * 100:.1f}% / h",
+              help=f"Average hourly probability of a {TXT['event']} over the next 24 h, from the causal twin")
+    k2.metric(f"Expected {EVENTS} next 24 h", f"{rec.risk_before * S.HORIZON:.1f}")
     top = rcs[0] if rcs else None
     k3.metric("Main driver right now", top["variable"].replace("_", " ") if top else "–",
               help="Variable whose return to its normal level would remove the most risk")
@@ -298,11 +314,11 @@ with tabs[1]:
                   delta=f"-{rec.best.reduction * 100:.0f}% risk", delta_color="inverse")
     c1, c2 = st.columns([1.25, 1])
     with c1:
-        cols = st.multiselect("Sensors", [v for v in S.VARS if v != "failure"],
-                              default=["ambient_temp", "load", "pump_speed", "motor_temp", "vibration"])
+        cols = st.multiselect("Signals", [v for v in VARS if v != TARGET], default=TXT["default_sensors"],
+                              key=f"sensors_{key}")
         if cols:
-            st.plotly_chart(viz.sensor_history(df, cols, "failure", end), width="stretch")
-            st.caption("Last 7 days. Red dots = failure (trip) events.")
+            st.plotly_chart(viz.sensor_history(df, cols, TARGET, end), width="stretch")
+            st.caption(f"Last 7 days. Red dots = {EVENTS}.")
     with c2:
         new = None
         if rec.best:
@@ -329,40 +345,39 @@ with tabs[2]:
         show_clock = st.toggle("Show clock inputs", value=False)
         st.markdown("Edge label = **delay** · **bootstrap confidence** (how often the link re-appears when the "
                     "data is resampled 10×). Thicker = stronger effect.")
-        truth = S.true_edge_set(sim(), end - 1) if show_truth else None
-        met = S.graph_metrics(m["graph"].edge_set(), S.true_edge_set(sim(), end - 1))
+        truth = SC.true_edge_set(sim(), end - 1) if show_truth else None
+        met = S.graph_metrics(m["graph"].edge_set(), SC.true_edge_set(sim(), end - 1))
         if show_truth:
             a, b = st.columns(2)
             a.metric("Precision", f"{met['precision']:.2f}")
             b.metric("Recall", f"{met['recall']:.2f}")
             if w["regime"] == "A/B":
-                st.caption("This window mixes data from before and after the fan failure, so it is "
+                st.caption(f"This window mixes data from before and after {TXT['fault_long']}, so it is "
                            "partly outdated by design. The next windows fix this.")
-        st.markdown("**Parents of failure:** " + ", ".join(
-            f"`{p}` (t−{lag}h)" for p, lag in m["graph"].parents("failure")))
+        st.markdown(f"**Parents of {TARGET}:** " + ", ".join(
+            f"`{p}` (t−{lag}h)" for p, lag in m["graph"].parents(TARGET)))
     with c1:
-        st.graphviz_chart(viz.graph_dot(m["graph"], "failure", list(ACTIONABLE), truth, m["conf"],
+        st.graphviz_chart(viz.graph_dot(m["graph"], TARGET, list(ACTIONABLE), truth, m["conf"],
                                         show_clock=show_clock), width="stretch")
-    st.plotly_chart(viz.dynamic_heatmap(rolling["windows"], "failure"), width="stretch")
-    st.caption("Each column is the graph re-learned at that time. Watch **ambient_temp → motor_temp** appear "
-               "after hour 10,000: the AI detects the hidden fan failure from data alone.")
+    st.plotly_chart(viz.dynamic_heatmap(rolling["windows"], TARGET), width="stretch")
+    st.caption(TXT["heatmap_caption"])
     with st.expander("Learned structural equations (the twin's mechanisms)"):
-        for v in S.VARS:
+        for v in VARS:
             mech = m["twin"].mechanisms[v]
             st.code(mech.describe() + f"      # fit R² = {mech.r2:.2f}", language="text")
 
 # =============================================================== 3 what-if
 with tabs[3]:
     st.markdown("Move the levers. The twin propagates the change forward hour by hour through the causal "
-                "equations (hundreds of simulated futures). Then **verify** it against the real plant.")
+                f"equations (hundreds of simulated futures). Then **verify** it against the real {SYSTEM}.")
     c1, c2 = st.columns([1, 2])
     with c1:
         vals = {}
         for v, spec in ACTIONABLE.items():
-            vals[v] = st.slider(f"{spec['label']} ({v})", -30, 30, 0, 1, format="%d%%", key=f"wi_{v}") / 100
+            vals[v] = st.slider(f"{spec['label']} ({v})", -30, 30, 0, 1, format="%d%%", key=f"wi_{key}_{v}") / 100
         items = tuple((v, x) for v, x in vals.items() if abs(x) > 1e-9)
         iv = {v: {"kind": "scale", "value": x} for v, x in items}
-        verify = st.button("✅ Verify against the real plant (ground truth)", type="primary", disabled=not items)
+        verify = st.button(f"✅ Verify against the real {SYSTEM} (ground truth)", type="primary", disabled=not items)
     with c2:
         hist = df.iloc[end - 6:end]
         eff = m["twin"].effect(hist, iv, S.HORIZON) if iv else None
@@ -372,12 +387,12 @@ with tabs[3]:
         if eff:
             b.metric("Risk after change (twin)", f"{eff['risk_after'] * 100:.1f}% / h",
                      delta=pct(-eff["relative_reduction"]), delta_color="inverse")
-            naive = baseline_model(end).what_if(df.iloc[end - S.HORIZON:end], iv)
+            naive = baseline_model(key, end).what_if(df.iloc[end - S.HORIZON:end], iv)
             c.metric("Naive ML would say", pct(-naive["relative_reduction"]),
                      help="Gradient-boosting model, edit the input and re-predict")
         tb = tn = None
         if verify and items:
-            tr = true_effect(end, items)
+            tr = true_effect(key, end, items)
             tb, tn = tr["curve_before"], tr["curve_after"]
             st.session_state["last_verify"] = (end, items, tr)
         lv = st.session_state.get("last_verify")
@@ -385,16 +400,16 @@ with tabs[3]:
             tr = lv[2]
             tb, tn = tr["curve_before"], tr["curve_after"]
             err = abs(eff["relative_reduction"] - tr["reduction"]) * 100
-            st.success(f"**Ground truth:** the real plant's risk changes by **{pct(-tr['reduction'])}** "
+            st.success(f"**Ground truth:** the real {SYSTEM}'s risk changes by **{pct(-tr['reduction'])}** "
                        f"(twin predicted {pct(-eff['relative_reduction'])}, error {err:.1f} points).")
-            if end - 1 < 10000 <= end - 1 + S.HORIZON:
-                st.caption("⚠️ The hidden fan failure happens inside this 24 h forecast, so the real plant "
+            if end - 1 < SC.regime_change_at <= end - 1 + S.HORIZON:
+                st.caption(f"⚠️ {cap(TXT['fault_long'])} happens inside this 24 h forecast, so the real {SYSTEM} "
                            "behaves differently from what any model trained on past data can know.")
         st.plotly_chart(viz.risk_forecast(base_r, eff["intervened"] if eff else None, "Your change", tb, tn),
                         width="stretch")
         if eff:
             d = pd.DataFrame([{"variable": v, "change (24 h avg)": eff["deltas"][v], "unit": UNITS.get(v, "")}
-                              for v in S.VARS if v != "failure" and abs(eff["deltas"][v]) > 1e-3])
+                              for v in VARS if v != TARGET and abs(eff["deltas"][v]) > 1e-3])
             if len(d):
                 st.markdown("**How the change propagates (average change over the next 24 h):**")
                 d["change (24 h avg)"] = d["change (24 h avg)"].round(3)
@@ -402,22 +417,21 @@ with tabs[3]:
 
 # =============================================================== 4 recommendation
 with tabs[4]:
-    rec, rec_text, rcs = cached_recommendation(end, target)
+    rec, rec_text, rcs = cached_recommendation(key, end, target)
     with st.container(border=True):
         st.markdown(rec_text)
     c1, c2 = st.columns([1.3, 1])
     with c1:
         st.plotly_chart(viz.effect_curves(rec.curves, target), width="stretch")
     with c2:
-        st.markdown("**Ranked candidates** (cost = size × business cost per %; cutting load costs 3×/% because "
-                    "it loses production)")
+        st.markdown(f"**Ranked candidates** (cost = size × business cost per %; {TXT['cost_note']})")
         st.dataframe(pd.DataFrame([{"action": c.label(), "predicted risk reduction": f"−{c.reduction * 100:.0f}%",
                                     "reaches target": "✅" if c.meets_target else "❌", "cost": round(c.cost, 1)}
                                    for c in rec.candidates]), hide_index=True, width="stretch")
         if rec.best:
-            if st.button("✅ Verify recommended action in the real plant", key="ver_rec"):
-                tr = true_effect(end, tuple(rec.best.variables.items()))
-                st.success(f"Real plant: **−{tr['reduction'] * 100:.0f}%** risk "
+            if st.button(f"✅ Verify recommended action in the real {SYSTEM}", key="ver_rec"):
+                tr = true_effect(key, end, tuple(rec.best.variables.items()))
+                st.success(f"Real {SYSTEM}: **−{tr['reduction'] * 100:.0f}%** risk "
                            f"(predicted −{rec.best.reduction * 100:.0f}%).")
     with st.expander("How the recommendation is found"):
         st.markdown(
@@ -432,27 +446,21 @@ with tabs[4]:
     if rec.best:
         st.markdown("#### 💰 Business impact of the recommended action")
         st.caption("Risk numbers come from the causal twin. The rupee figures are **your assumptions**: edit them.")
-        a, b, c, d = st.columns(4)
-        cost_trip = a.number_input("Cost of one trip (₹)", 0, 50_000_000, 150_000, 10_000,
-                                   help="Repair + lost production + restart for one unplanned stop")
-        prod_hr = b.number_input("Production value per hour at full load (₹)", 0, 10_000_000, 20_000, 1_000,
-                                 help="Used to price a load reduction: −1% load loses 1% of this every hour")
-        pump_hr = c.number_input("Pump energy cost per hour (₹)", 0, 1_000_000, 300, 50,
-                                 help="Used to price a pump-speed increase (simple linear model)")
-        days = d.number_input("Days the action is kept", 1, 365, 30)
+        pcols = st.columns(4)
+        prices = {}
+        for i, (pk, plabel, pdef, pstep, phelp) in enumerate(TXT["prices"]):
+            prices[pk] = pcols[i % 4].number_input(plabel, 0, 50_000_000, pdef, pstep, help=phelp,
+                                                   key=f"price_{key}_{pk}")
+        days = pcols[len(TXT["prices"]) % 4].number_input("Days the action is kept", 1, 365, 30, key=f"days_{key}")
+        typical = m["win"][VARS].median().to_dict()
         trips_day = rec.risk_before * 24
         avoided_day = trips_day * rec.best.reduction
-        saved_day = avoided_day * cost_trip
-        act_day = 0.0
-        for v, x in rec.best.variables.items():
-            if v == "load":
-                act_day += abs(x) * prod_hr * 24
-            elif v == "pump_speed":
-                act_day += max(x, 0) * pump_hr * 24
+        saved_day = avoided_day * prices[TXT["event_cost_key"]]
+        act_day = TXT["action_cost"](rec.best.variables, prices, typical)
         net = (saved_day - act_day) * days
         k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Trips avoided per day", f"{avoided_day:.2f}", help=f"{trips_day:.2f} expected per day now")
-        k2.metric("Failure cost avoided per day", f"₹{saved_day:,.0f}")
+        k1.metric(f"{cap(EVENTS)} avoided per day", f"{avoided_day:.2f}", help=f"{trips_day:.2f} expected per day now")
+        k2.metric(f"{cap(TXT['event'])} cost avoided per day", f"₹{saved_day:,.0f}")
         k3.metric("Cost of the action per day", f"₹{act_day:,.0f}")
         k4.metric(f"Net benefit over {days} days", f"₹{net:,.0f}",
                   delta="worth doing" if net > 0 else "not worth it at these prices",
@@ -464,91 +472,76 @@ with tabs[4]:
 
 # =============================================================== 5 ask the twin
 with tabs[5]:
-    from causaltwin.assistant import EXAMPLES, answer_whatif, parse
+    from causaltwin.assistant import answer_whatif, parse
     st.markdown("Ask in plain English. Every number in the answer is computed by the causal twin "
-                "(no language model and no internet needed), and you can verify what-if answers against the real plant.")
+                f"(no language model and no internet needed), and you can verify what-if answers against the real {SYSTEM}.")
     def _use_example():
         if st.session_state.get("ask_ex"):
             st.session_state.ask_q = st.session_state.ask_ex
 
-    st.pills("Examples (click one, or type your own below)", EXAMPLES, key="ask_ex", on_change=_use_example)
-    q = st.text_input("Your question", placeholder="e.g. What if I reduce load by 5%?", key="ask_q")
-    allowed = [v for v in S.VARS if v != "failure"]
+    st.pills("Examples (click one, or type your own below)", TXT["examples"], key="ask_ex", on_change=_use_example)
+    q = st.text_input("Your question", placeholder=TXT["placeholder"], key="ask_q")
+    allowed = [v for v in VARS if v != TARGET]
     if q:
         it = parse(q, allowed)
         hist = df.iloc[end - 6:end]
         with st.container(border=True):
             if it.kind == "whatif":
-                ans = answer_whatif(m["twin"], hist, it.changes, UNITS, S.HORIZON)
+                ans = answer_whatif(m["twin"], hist, it.changes, UNITS, S.HORIZON, TXT["risk_name"].lower())
                 icon = {"helps": "✅", "negligible": "➖", "makes it worse": "⚠️"}[ans["verdict"]]
                 st.markdown(f"**{icon} Verdict: {ans['verdict']}**")
                 st.markdown(ans["text"])
                 if it.note:
                     st.caption(it.note)
-                if st.button("✅ Check this answer against the real plant", key="ask_verify"):
-                    tr = true_effect(end, tuple(sorted(it.changes.items())))
-                    st.success(f"Real plant: risk changes by **{pct(-tr['reduction'])}** "
+                if st.button(f"✅ Check this answer against the real {SYSTEM}", key="ask_verify"):
+                    tr = true_effect(key, end, tuple(sorted(it.changes.items())))
+                    st.success(f"Real {SYSTEM}: risk changes by **{pct(-tr['reduction'])}** "
                                f"(twin said {pct(-ans['reduction'])}).")
             elif it.kind == "why":
-                rec, _, rcs = cached_recommendation(end, target)
+                rec, _, rcs = cached_recommendation(key, end, target)
                 st.markdown(f"Current risk is **{rec.risk_before * 100:.1f}% per hour** "
-                            f"(≈ {rec.risk_before * 24:.1f} trips expected in the next 24 h). "
+                            f"(≈ {rec.risk_before * 24:.1f} {EVENTS} expected in the next 24 h). "
                             "Holding each cause at its typical level would remove:")
                 for r in rcs[:4]:
                     st.markdown(f"- **{r['variable']}** (now {r['current']:.2f}, typical {r['typical']:.2f} "
                                 f"{UNITS.get(r['variable'], '')}): **{r['contribution'] * 100:.0f}%** of the risk")
                 st.caption("Root causes are found by simulated intervention, not by correlation.")
             elif it.kind == "advice":
-                _, rec_text, _ = cached_recommendation(end, target)
+                _, rec_text, _ = cached_recommendation(key, end, target)
                 st.markdown(rec_text)
             else:
                 st.markdown("I did not understand that. Try naming a variable and a change, for example "
-                            "*“reduce load by 5%”*, or ask *“why is the risk high?”* or *“what should I do?”*.\n\n"
+                            f"*“{TXT['examples'][0]}”*, or ask *“why is the risk high?”* or *“what should I do?”*.\n\n"
                             "Variables I know: " + ", ".join(f"`{v}`" for v in allowed))
 
 # =============================================================== 6 correlation vs causation
 with tabs[6]:
-    corr, imp, rank, rows, auc = corr_vs_cause(end)
-    st.markdown("A gradient-boosting model predicts failures well "
+    corr, imp, rank, rows, auc = corr_vs_cause(key, end)
+    st.markdown(f"A gradient-boosting model predicts {EVENTS} well "
                 f"(AUC **{auc:.2f}**), but its *what-if* answers are wrong, because prediction ≠ intervention.")
     st.plotly_chart(viz.compare_bars(rows), width="stretch")
     t = pd.DataFrame([{
         "variable": r["variable"],
-        "correlation with failure": round(corr[r["variable"]], 3),
+        f"correlation with {TARGET}": round(corr[r["variable"]], 3),
         "ML importance rank": rank[r["variable"]],
         "change tested": r["label"],
         "naive ML says": pct(-r["naive"]) + " risk",
         "CausalTwin says": pct(-r["twin"]) + " risk",
-        "real plant": pct(-r["true"]) + " risk",
+        f"real {SYSTEM}": pct(-r["true"]) + " risk",
     } for r in rows])
     st.dataframe(t, hide_index=True, width="stretch")
-    agg = None
+    agg = e = None
     if evaluation:
         e = pd.DataFrame(evaluation["effects"])
         e["wrong"] = (e["true"].abs() > 0.02) & (e["naive"] * e["true"] < 0)
         agg = e.groupby(["variable", "change"]).agg(true=("true", "mean"), naive=("naive", "mean"),
                                                     twin=("twin", "mean"), wrong=("wrong", "mean"))
-    st.markdown(f"- **vibration** is ranked #{rank['vibration']} by the ML model, which claims damping it "
-                f"changes risk by {pct(-rows[2]['naive'])}. The real effect is **0%**: it is a *symptom* of a hot "
-                "motor, and the twin has no arrow vibration → failure.")
-    if agg is not None:
-        pw = agg.loc[("pump_speed", 0.10)]
-        ld = agg.loc[("load", -0.07)]
-        st.markdown(
-            f"- **pump speed**: a controller speeds the pump up whenever the coolant is hot, so the pump looks "
-            f"*positively* related to failures. Across {len(e[e.variable == 'pump_speed'])} out-of-sample tests the "
-            f"naive model gets the **direction wrong {pw['wrong'] * 100:.0f}% of the time** and on average "
-            f"predicts {pct(-pw['naive'])} for +10% pump speed (real: {pct(-pw['true'])}; twin: {pct(-pw['twin'])}). "
-            "The twin models the feedback loop (coolant_temp → pump_speed) explicitly.\n"
-            f"- **load** is the real main lever: −7% load really changes risk by {pct(-ld['true'])} on average; "
-            f"the naive model sees only {pct(-ld['naive'])}; the twin predicts {pct(-ld['twin'])}.\n"
-            "- **humidity** moves with the weather (a common cause) and has no effect at all; the naive model "
-            "still assigns it an effect.")
+    st.markdown(TXT["corr"](rank, rows, agg, e))
 
 # =============================================================== 7 evaluation
 with tabs[7]:
     if not evaluation:
-        st.info("Run `python scripts/precompute.py` to create the evaluation.")
+        st.info(f"Run `python scripts/precompute.py --scenario {key}` to create the evaluation.")
     else:
         ev = pd.DataFrame(evaluation["effects"])
         es = evaluation["effects_summary"]
@@ -559,7 +552,7 @@ with tabs[7]:
                  delta=f"naive {es['naive']['sign_accuracy'] * 100:.0f}%", delta_color="off", delta_arrow="off")
         c.metric("Rank correlation with truth", f"{es['twin']['spearman']:.2f}",
                  delta=f"naive {es['naive']['spearman']:.2f}", delta_color="off", delta_arrow="off")
-        d.metric("Error on decoys (vibration, humidity)", f"{es['twin']['decoy_mae_pct_points']:.1f} pts",
+        d.metric(f"Error on decoys ({', '.join(SC.decoys)})", f"{es['twin']['decoy_mae_pct_points']:.1f} pts",
                  delta=f"naive {es['naive']['decoy_mae_pct_points']:.1f} pts", delta_color="off", delta_arrow="off")
         c1, c2 = st.columns(2)
         with c1:
@@ -584,10 +577,10 @@ with tabs[7]:
         import plotly.express as px
         fig = px.line(gm, x="window end", y=["precision", "recall"], markers=True,
                       color_discrete_sequence=[viz.C_TWIN, viz.C_ALT])
-        fig.add_vline(x=10000, line_dash="dash", line_color=viz.C_RISK, annotation_text="fan fails")
+        fig.add_vline(x=SC.regime_change_at, line_dash="dash", line_color=viz.C_RISK, annotation_text=TXT["fault"])
         fig.update_yaxes(title="score")
         st.plotly_chart(viz._layout(fig, "Causal-graph accuracy in every rolling window", 300), width="stretch")
-        st.markdown("**Robustness: graph recovery on 5 independently generated plants**")
+        st.markdown(f"**Robustness: graph recovery on 5 independently generated {SYSTEM}s**")
         st.dataframe(pd.DataFrame(evaluation["graph_seeds"])[["seed", "regime", "precision", "recall", "f1"]].round(2),
                      hide_index=True, width="stretch")
 

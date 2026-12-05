@@ -200,5 +200,62 @@ class CausalTwin:
                 "risk_after": new["risk"], "relative_reduction": rel,
                 "deltas": {v: new["means"][v] - base["means"][v] for v in self.var_names}}
 
+    # ------------------------------------------------------------------ counterfactual (rung 3)
+    def counterfactual(self, data: pd.DataFrame, event_pos: int, interventions: Dict[str, dict],
+                       hours: int = 24) -> Dict[str, object]:
+        """Would THIS event (target = 1 at row `event_pos`) still have happened if ... ?
+
+        Pearl's three steps, unrolled in time:
+          1. abduction  - recover the noise ("luck") of every continuous mechanism from what was
+                          actually observed: residual = observed - prediction from observed causes
+          2. action     - apply the intervention in the `hours` rows before the event
+                          (typically {var: {"kind": "set", "value": its typical level}})
+          3. prediction - replay those hours with the SAME noise, then compute the event hazard
+
+        For the binary event, the only unknown is the uniform draw u with event <=> u < hazard.
+        Given that the event happened, u ~ Uniform(0, h_actual), so
+            P(event would still have happened) = min(h_cf, h_actual) / h_actual
+            probability of necessity  PN      = 1 - that
+        (exact under monotonicity: a lower hazard can only remove events, never add them).
+        """
+        names, L = self.var_names, self.tau_max
+        idx = {v: i for i, v in enumerate(names)}
+        start = event_pos - hours
+        if start - L < 0:
+            raise ValueError("not enough history before the event")
+        X = data[names].to_numpy(dtype=float)[start - L:event_pos + 1]
+        cf = X.copy()
+
+        def pred(buf: np.ndarray, r: int, m: Mechanism) -> float:
+            val = m.intercept
+            for (p, lag), c in zip(m.parents, m.coefs):
+                val += c * buf[r - lag, idx[p]]
+            return val
+
+        for r in range(L, L + hours):                       # the hours before the event
+            for v in names:
+                if v in self.known_vars or v == self.target:
+                    continue                                # clock is fixed; the event itself is a sink
+                m, j = self.mechanisms[v], idx[v]
+                if m.binary:
+                    continue
+                resid = X[r, j] - pred(X, r, m)              # 1. abduction
+                natural = pred(cf, r, m) + resid             # 3. prediction with the same luck
+                if v in interventions:                       # 2. action
+                    kind, x = interventions[v].get("kind", "set"), float(interventions[v]["value"])
+                    natural = x if kind == "set" else (natural * (1 + x) if kind == "scale" else natural + x)
+                cf[r, j] = natural
+
+        mt = self.mechanisms[self.target]
+        rows = range(L, L + hours + 1)
+        h_act = np.array([_sigmoid(pred(X, r, mt)) for r in rows])
+        h_cf = np.array([_sigmoid(pred(cf, r, mt)) for r in rows])
+        ha, hc = float(h_act[-1]), float(h_cf[-1])
+        still = min(hc, ha) / ha if ha > 0 else 1.0
+        return {"h_actual": ha, "h_cf": hc, "pn": 1.0 - still, "p_still": still,
+                "hazard_actual": h_act, "hazard_cf": h_cf,
+                "cf_values": {v: cf[L:L + hours, idx[v]] for v in names},
+                "actual_values": {v: X[L:L + hours, idx[v]] for v in names}}
+
     def describe(self, units=None) -> List[str]:
         return [self.mechanisms[v].describe(units) for v in self.var_names]

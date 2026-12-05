@@ -104,3 +104,28 @@ def explain_recommendation(rec: Recommendation, twin: CausalTwin, history: pd.Da
         lines.append("**Changes that would NOT help:** " + "; ".join(why) +
                      ". A correlation-based model would wrongly rank these as important.")
     return "\n\n".join(lines)
+
+
+# ---------------------------------------------------------------------- rung 3: why did THIS incident happen?
+def explain_incident(twin: CausalTwin, data: pd.DataFrame, event_pos: int, typical: Dict[str, float],
+                     hours: int = 24, extra: Optional[List[str]] = None) -> List[dict]:
+    """For one past event, ask for every candidate cause: "had it stayed at its typical level for
+    the `hours` before, would the event have been avoided?"  Returns one row per cause with the
+    probability of necessity (pn), sorted from most to least responsible.
+
+    Candidates are the ancestors of the target in the learned graph (plus `extra`, e.g. decoy
+    levers, which correctly come out at 0 because they have no causal path to the target)."""
+    cands = [v for v in twin.graph.ancestors(twin.target) if v not in TIME_VARS]
+    for v in extra or []:
+        if v not in cands and v != twin.target and v in twin.var_names:
+            cands.append(v)
+    rows = []
+    for v in cands:
+        cf = twin.counterfactual(data, event_pos, {v: {"kind": "set", "value": typical[v]}}, hours)
+        actual = float(np.mean(cf["actual_values"][v][-6:]))     # the 6 h right before the event matter most
+        rows.append({"variable": v, "actual": actual, "actual_24h": float(np.mean(cf["actual_values"][v])),
+                     "typical": float(typical[v]),
+                     "pn": cf["pn"], "h_actual": cf["h_actual"], "h_cf": cf["h_cf"],
+                     "hazard_actual": cf["hazard_actual"], "hazard_cf": cf["hazard_cf"]})
+    rows.sort(key=lambda r: -r["pn"])
+    return rows

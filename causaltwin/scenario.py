@@ -9,8 +9,9 @@ factory scenario, kept for backwards compatibility.
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -40,6 +41,8 @@ class Scenario:
     decoys: List[str]                                  # variables with no causal effect on the target
     files: Dict[str, str]                              # data / hidden / rolling / evaluation file names
     regime_change_at: int = 10000
+    data_seed: int = 11            # seed used by make_data() for the dashboard data
+    burn_in: int = 200             # must match the simulator's generate() default
     window: int = WINDOW
     step: int = STEP
     horizon: int = HORIZON
@@ -130,9 +133,57 @@ LOGISTICS = Scenario(
     decoys=["complaints"],
     files={"data": "logistics.csv", "hidden": "logistics_hidden.csv",
            "rolling": "logistics_rolling.json", "evaluation": "logistics_evaluation.json"},
+    burn_in=300,
 )
 
 SCENARIOS: Dict[str, Scenario] = {s.key: s for s in (FACTORY, LOGISTICS)}
+
+
+class GroundTruthReplay:
+    """Re-runs the REAL (simulated) system with exactly the same random luck as the recorded data,
+    optionally with an intervention during some hours. This answers counterfactual questions
+    about one specific past event with certainty, which no real-world dataset can.
+
+    Snapshots of the simulator state and random-number generator are kept every `every` hours, so
+    a replay only has to re-simulate a few hundred hours."""
+
+    def __init__(self, sc: Scenario, T: int = 14000, every: int = 250):
+        self.sc, self.sim = sc, sc.sim()
+        rng = np.random.default_rng(sc.data_seed)
+        s = self.sim.initial_state(1)
+        for k in range(sc.burn_in):
+            s, _ = self.sim.step(s, k - sc.burn_in, rng)
+        self.snaps: Dict[int, tuple] = {}
+        self.hazard = np.zeros(T)
+        self.event = np.zeros(T)
+        for t in range(T):
+            if t % every == 0:
+                self.snaps[t] = ({k: v.copy() for k, v in s.items()}, copy.deepcopy(rng.bit_generator.state))
+            s, h = self.sim.step(s, t, rng)
+            self.hazard[t] = h[0]
+            self.event[t] = s[sc.target][0]
+
+    def replay(self, t_event: int, interventions: Optional[Dict[str, dict]] = None, hours: int = 24) -> Dict[str, float]:
+        """Hazard and outcome of hour `t_event` if `interventions` had applied during the `hours` before it."""
+        t_from = t_event - hours
+        c = max(k for k in self.snaps if k <= t_from)
+        state, rstate = self.snaps[c]
+        s = {k: v.copy() for k, v in state.items()}
+        rng = np.random.default_rng()
+        rng.bit_generator.state = copy.deepcopy(rstate)
+        h = np.zeros(1)
+        for t in range(c, t_event + 1):
+            iv = interventions if (interventions and t_from <= t < t_event) else None
+            s, h = self.sim.step(s, t, rng, iv)
+        return {"hazard": float(h[0]), "event": float(s[self.sc.target][0])}
+
+    def necessity(self, t_event: int, var: str, value: float, hours: int = 24) -> Dict[str, float]:
+        """TRUE probability of necessity of `var` (held at `value`) for the event at `t_event`, and
+        whether - with the same luck - the event would really have happened."""
+        h_act = float(self.hazard[t_event])
+        r = self.replay(t_event, {var: {"kind": "set", "value": value}}, hours)
+        still = min(r["hazard"], h_act) / h_act if h_act > 0 else 1.0
+        return {"pn": 1.0 - still, "h_actual": h_act, "h_cf": r["hazard"], "still_happens": r["event"] > 0.5}
 
 
 # ---------------------------------------------------------------------- shared helpers

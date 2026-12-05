@@ -55,6 +55,33 @@ Ground truth comes from re-running the simulated plant from the exact same state
 357 what-if questions and 51 recommendations, across 17 time windows and two plant regimes. Reproduce with
 `python scripts/precompute.py`.
 
+## Second system: last-mile logistics (same engine, no code changes)
+
+To show the engine is not tied to one machine, the dashboard has a second, fully evaluated scenario: a **city
+fulfilment hub and its last-mile delivery** (e-commerce / quick-commerce). The failure event is an **SLA breach**: an
+hour in which on-time delivery drops below the promised service level. It has the same three traps:
+
+| Variable | What correlation says | What is actually true |
+|---|---|---|
+| `complaints` | #1 warning sign → "add call-centre agents" | A **symptom** of late parcels. Cutting complaints delivers nothing faster. |
+| `expedite_rate` | Higher when deliveries are late → "stop expediting" | Managers expedite *because* the backlog is high. More express shipping **reduces** delays. |
+| `road_congestion` | Correlated with late deliveries | Shares a cause (festival season) with orders. **No effect**, until a carrier strike changes the system. |
+
+At hour 10,000 a hidden **carrier strike** forces a backup fleet into daytime traffic. The twin detects the new link
+`road_congestion → delivery_delay` from data alone and shifts its advice towards **more van departures**.
+
+| Metric (out-of-sample, vs ground truth) | **CausalTwin** | Naive ML |
+|---|---|---|
+| What-if error (mean abs., percentage points) | **2.0** | 31.0 |
+| Direction correct (helps vs hurts) | **99%** | 38% |
+| Rank correlation with true effects | **0.96** | −0.46 |
+| Error on the decoy (complaints) | **0.8** | 46.9 |
+| Recommended actions: predicted vs real breach-risk reduction | **−30.0% vs −29.5%** (all 51 help) | n/a |
+| Causal-graph F1 on 5 independently generated hubs | **0.97** (P 0.95, R 1.00) | n/a |
+
+459 what-if questions and 51 recommendations. Reproduce with `python scripts/precompute.py --scenario logistics`.
+Choose the system in the dashboard's sidebar.
+
 ## Architecture
 
 ```mermaid
@@ -90,9 +117,10 @@ git clone https://github.com/vharshil/CausalTwin.git
 cd CausalTwin
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python scripts/precompute.py      # optional: data + results are already in the repo (~8 min)
+python scripts/precompute.py                          # optional: factory data + results are in the repo (~8 min)
+python scripts/precompute.py --scenario logistics     # optional: logistics data + results (~10 min)
 streamlit run app.py
-pytest -q                         # 8 tests
+pytest -q                                             # 15 tests
 ```
 
 ## Project structure
@@ -101,7 +129,8 @@ pytest -q                         # 8 tests
 causaltwin/
 ├── app.py                      # Streamlit dashboard
 ├── causaltwin/
-│   ├── simulator.py            # ground-truth plant (for data + verification)
+│   ├── simulator.py            # ground-truth factory plant (for data + verification)
+│   ├── logistics.py            # ground-truth fulfilment hub + last-mile delivery
 │   ├── discovery.py            # PCMCI, rolling windows, bootstrap
 │   ├── twin.py                 # learned structural causal model + Monte Carlo what-if
 │   ├── recommender.py          # minimal-intervention search
@@ -109,7 +138,8 @@ causaltwin/
 │   ├── assistant.py            # "Ask the twin" question parser
 │   ├── baseline.py             # conventional ML comparison
 │   ├── evaluation.py           # accuracy vs ground truth
-│   ├── scenario.py             # settings for the factory scenario
+│   ├── scenario.py             # the two scenarios: variables, levers, discovery settings, files
+│   ├── stories.py              # scenario wording for the dashboard (traps, prices, examples)
 │   └── viz.py                  # graphs and charts
 ├── scripts/
 │   ├── precompute.py           # generate data + all results
@@ -117,8 +147,8 @@ causaltwin/
 │   └── make_sample_cloud.py    # second scenario (cloud micro-service)
 ├── data/                       # generated datasets
 ├── artifacts/                  # precomputed graphs and evaluation
-├── tests/test_causaltwin.py
-└── docs/                       # architecture, demo script, submission text
+├── tests/                      # test_causaltwin.py (factory), test_logistics.py (logistics)
+└── docs/                       # architecture notes and screenshots
 ```
 
 ## Works on any time series

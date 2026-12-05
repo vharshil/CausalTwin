@@ -24,6 +24,29 @@ with and without the intervention (common random numbers), so differences are no
 **Risk metric:** average hourly failure probability over the next 24 h (= expected failures ÷ 24). A
 "probability of ≥ 1 failure" metric saturates near 100% and hides real improvements.
 
+### 1b. Second scenario, logistics: `logistics.py`
+
+Hourly simulation of a city fulfilment hub and its last-mile delivery. The failure event is `sla_breach`: an hour in
+which on-time delivery falls below the promised service level. Same interface as the factory simulator, so the whole
+engine (discovery, twin, what-if, recommender, evaluation) runs on it unchanged.
+
+```
+festival_promo ─► order_volume ─► backlog ◄─ staffing
+festival_promo ─► road_congestion                 (decoy: shares a cause with orders)
+order_volume, stock_cover ─► stockout_rate
+backlog ─► expedite_rate                          (feedback: managers expedite when backlog is high)
+backlog, stockout_rate, dispatch_freq, expedite_rate ─► delivery_delay
+delivery_delay ─► complaints                      (decoy: symptom)
+delivery_delay ─► sla_breach (logistic hazard)
+```
+**Regime B (hour ≥ 10,000):** the contracted carrier goes on strike and a backup fleet delivers in daytime traffic.
+A new link `road_congestion → delivery_delay` appears, delays rise, and van departures matter more. The AI is never
+told this.
+
+Levers and their business cost per 1 % (used to rank recommendations): pickers on shift (2.0), van departures (1.5),
+buffer stock (1.0), share sent express (2.5), throttling accepted orders (4.0, lost sales), and the decoy
+"complaints" (call-centre agents, 1.0). All wording for the dashboard lives in `stories.py`; the engine never reads it.
+
 ## 2. Causal discovery: `discovery.py`
 
 **PCMCI** (Runge et al., 2019) via `tigramite`:

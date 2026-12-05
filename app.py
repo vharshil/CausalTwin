@@ -24,13 +24,51 @@ st.set_page_config(page_title="CausalTwin · AI that discovers WHY a system fail
 
 st.markdown("""
 <style>
-.block-container {padding-top: 3.2rem; padding-bottom: 2rem;}
-div[data-testid="stMetricValue"] {font-size: 1.6rem;}
-.ct-hero {font-size: 2.0rem; font-weight: 750; letter-spacing: -0.02em; margin-bottom: 0;}
-.ct-sub {color: #475569; font-size: 1.02rem; margin-top: 0.1rem;}
-.ct-card {border: 1px solid #E2E8F0; border-radius: 10px; padding: 0.9rem 1.1rem; background: #FFFFFF;}
-.ct-rec {border-left: 5px solid #0F766E; background: #F0FDFA; padding: 0.8rem 1.1rem; border-radius: 6px;}
-.ct-warn {border-left: 5px solid #E8590C; background: #FFF4E6; padding: 0.8rem 1.1rem; border-radius: 6px;}
+/* ---------- page: soft blue gradient ---------- */
+.stApp {background: linear-gradient(160deg, #F7F9FF 0%, #EAF1FF 45%, #DCE7FF 100%) fixed;}
+header[data-testid="stHeader"] {background: transparent;}
+.block-container {padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1480px;}
+h1, h2, h3 {letter-spacing: -0.02em;}
+
+/* ---------- hero banner ---------- */
+.ct-hero {background: linear-gradient(120deg, #1D4ED8 0%, #3B82F6 55%, #60A5FA 100%); color: #FFFFFF;
+          border-radius: 24px; padding: 1.6rem 2rem; margin-bottom: 1.2rem;
+          box-shadow: 0 18px 40px -18px rgba(29, 78, 216, 0.55);}
+.ct-hero .ct-brand {display: inline-block; background: rgba(255,255,255,0.18); border-radius: 999px;
+                    padding: 0.25rem 0.9rem; font-size: 0.85rem; font-weight: 600; margin-bottom: 0.6rem;}
+.ct-hero h1 {color: #FFFFFF; font-size: 2.3rem; font-weight: 800; margin: 0; padding: 0;}
+.ct-hero p {color: rgba(255,255,255,0.9); font-size: 1.02rem; margin: 0.35rem 0 0 0; max-width: 900px;}
+
+/* ---------- white rounded cards ---------- */
+div[data-testid="stMetric"], div[data-testid="stPlotlyChart"], div[data-testid="stGraphVizChart"],
+div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stVerticalBlock"]) {
+    background: #FFFFFF; border-radius: 20px; border: 1px solid #E3EAF8;
+    box-shadow: 0 10px 30px -18px rgba(15, 40, 100, 0.35);}
+div[data-testid="stMetric"] {padding: 1rem 1.2rem;}
+div[data-testid="stPlotlyChart"], div[data-testid="stGraphVizChart"] {padding: 0.6rem 0.8rem;}
+div[data-testid="stMetricLabel"] p {color: #5B6B8C; font-weight: 500;}
+div[data-testid="stMetricValue"] {font-size: 1.75rem; font-weight: 700; color: #0B1B3F;}
+div[data-testid="stDataFrame"] {border-radius: 16px; overflow: hidden; background: #FFFFFF;}
+div[data-testid="stAlert"] {border-radius: 16px;}
+div[data-testid="stExpander"] details {background: #FFFFFF; border-radius: 16px;}
+
+/* ---------- pill-shaped tab bar ---------- */
+div[data-testid="stTabs"] div[role="tablist"] {background: #FFFFFF; border-radius: 999px; padding: 6px; gap: 4px;
+    box-shadow: 0 10px 30px -18px rgba(15, 40, 100, 0.35); border: 1px solid #E3EAF8; margin-bottom: 0.6rem;}
+div[data-testid="stTabs"] div[role="tablist"]::after {display: none;}
+div[data-testid="stTab"] {border-radius: 999px; padding: 0 1rem; transition: background 0.15s ease;}
+div[data-testid="stTab"]:hover {background: #EEF3FF;}
+div[data-testid="stTab"] p {font-weight: 600; color: #4B5B7C; white-space: nowrap;}
+div[data-testid="stTab"][aria-selected="true"] {background: #0B1B3F;}
+div[data-testid="stTab"][aria-selected="true"] p {color: #FFFFFF;}
+div[data-testid="stTab"] .react-aria-SelectionIndicator {display: none;}
+
+/* ---------- sidebar ---------- */
+section[data-testid="stSidebar"] {border-right: none; box-shadow: 8px 0 30px -20px rgba(15, 40, 100, 0.35);}
+
+/* ---------- buttons ---------- */
+button[kind="primary"] {background: linear-gradient(120deg, #1D4ED8, #3B82F6); border: none;
+                        box-shadow: 0 8px 20px -10px rgba(29, 78, 216, 0.7);}
 </style>
 """, unsafe_allow_html=True)
 
@@ -132,10 +170,11 @@ def corr_vs_cause(end: int):
 df, hidden, rolling, evaluation = load_demo()
 ends = [w["end"] for w in rolling["windows"]]
 
-st.title("🧭 CausalTwin")
-st.markdown('<p class="ct-sub">A causal digital twin that finds <b>why</b> a machine is failing, simulates '
-            '<b>what-if</b> interventions, and recommends the <b>smallest change</b> that prevents the failure, '
-            'instead of only predicting it.</p>', unsafe_allow_html=True)
+st.markdown('<div class="ct-hero"><span class="ct-brand">🧭 Causal digital twin · SNH\'26 AI track</span>'
+            '<h1>CausalTwin</h1>'
+            '<p>Finds <b>why</b> a machine is failing, simulates <b>what-if</b> interventions, and recommends the '
+            '<b>smallest change</b> that prevents the failure, instead of only predicting it.</p></div>',
+            unsafe_allow_html=True)
 
 # ---- auto-play: time advances by itself, one re-learning step (500 h) per tick
 if "t_end" not in st.session_state:
@@ -236,8 +275,8 @@ with tabs[0]:
 
     st.subheader("Pipeline")
     st.graphviz_chart("""digraph P { rankdir=LR; bgcolor="transparent"; nodesep=0.3; ranksep=0.35;
-node [shape=box, style="rounded,filled", fillcolor="#F0FDFA", color="#0F766E", fontname="Helvetica", fontsize=16, margin="0.25,0.12"];
-edge [color="#0F766E", penwidth=1.6];
+node [shape=box, style="rounded,filled", fillcolor="#EFF4FF", color="#2563EB", fontname="Helvetica", fontsize=16, margin="0.25,0.12"];
+edge [color="#2563EB", penwidth=1.6];
 A [label="Sensor + event\\ntime series"]; B [label="1  Causal discovery\\nPCMCI + FDR\\nrolling windows"];
 C [label="2  Causal twin\\nlearned structural\\nequations"]; D [label="3  What-if simulator\\nMonte Carlo do(X)"];
 E [label="4  Recommender\\nsmallest intervention"]; F [label="5  Confidence +\\nexplanation"];
@@ -532,7 +571,7 @@ with tabs[7]:
             fig = go.Figure()
             fig.add_trace(go.Scatter(x=[0, 60], y=[0, 60], mode="lines", line=dict(dash="dash", color="#ADB5BD"),
                                      name="perfect"))
-            for regime, col in [("A", viz.C_TWIN), ("B", "#364FC7")]:
+            for regime, col in [("A", viz.C_TWIN), ("B", viz.C_ALT)]:
                 sub = rr[rr["regime"] == regime]
                 fig.add_trace(go.Scatter(x=sub["true"] * 100, y=sub["predicted"] * 100, mode="markers",
                                          text=sub["label"], name=f"regime {regime}",
@@ -544,7 +583,7 @@ with tabs[7]:
                             "recall": x["metrics"]["recall"], "regime": x["regime"]} for x in rolling["windows"]])
         import plotly.express as px
         fig = px.line(gm, x="window end", y=["precision", "recall"], markers=True,
-                      color_discrete_sequence=[viz.C_TWIN, "#364FC7"])
+                      color_discrete_sequence=[viz.C_TWIN, viz.C_ALT])
         fig.add_vline(x=10000, line_dash="dash", line_color=viz.C_RISK, annotation_text="fan fails")
         fig.update_yaxes(title="score")
         st.plotly_chart(viz._layout(fig, "Causal-graph accuracy in every rolling window", 300), width="stretch")

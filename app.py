@@ -14,7 +14,7 @@ from causaltwin import scenario as S
 from causaltwin import viz
 from causaltwin.baseline import CorrelationalBaseline
 from causaltwin.discovery import CausalGraph, DiscoveryConfig, attach_confidence, diff_graphs, discover
-from causaltwin.explain import explain_recommendation, root_causes
+from causaltwin.explain import explain_incident, explain_recommendation, root_causes
 from causaltwin.recommender import recommend
 from causaltwin.stories import STORIES
 from causaltwin.twin import TIME_VARS, CausalTwin, add_time_features
@@ -167,6 +167,36 @@ def pct(x: float) -> str:
     return "0%" if v == 0 else f"{v:+d}%"
 
 
+@st.cache_resource(show_spinner="Preparing the ground-truth replay …")
+def ground_truth(key: str):
+    return S.GroundTruthReplay(S.SCENARIOS[key], T=len(load_demo(key)[0]))
+
+
+@st.cache_data(show_spinner="Replaying the hours before the incident …")
+def cached_incident(key: str, end: int, t: int):
+    sc = S.SCENARIOS[key]
+    m = window_models(key, end)
+    typical = m["win"][sc.vars].median().to_dict()
+    extra = list(dict.fromkeys(list(sc.actionable) + sc.decoys))
+    return explain_incident(m["twin"], load_demo(key)[0], t, typical, 24, extra=extra), typical
+
+
+@st.cache_data(show_spinner="Replaying the real system with the same luck …")
+def true_incident(key: str, end: int, t: int):
+    rows, typical = cached_incident(key, end, t)
+    gt = ground_truth(key)
+    return {r["variable"]: gt.necessity(t, r["variable"], typical[r["variable"]], 24) for r in rows}
+
+
+@st.cache_data
+def incident_accuracy(key: str):
+    path = os.path.join(ROOT, "artifacts", f"{key}_incidents.json")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)["summary"]
+
+
 @st.cache_data(show_spinner="Comparing correlation with causation …")
 def corr_vs_cause(key: str, end: int):
     m = window_models(key, end)
@@ -258,8 +288,8 @@ if playing:
             "Press *Pause* in the sidebar to explore this moment.")
 
 tabs = st.tabs(["ℹ️ How it works", "📡 Live monitor", "🕸️ Causal graph", "🎛️ What-if simulator",
-                "💡 Recommendation", "💬 Ask the twin", "⚖️ Correlation vs causation", "📊 Evaluation",
-                "📁 Your data"])
+                "💡 Recommendation", "🔎 Incident explainer", "💬 Ask the twin", "⚖️ Correlation vs causation",
+                "📊 Evaluation", "📁 Your data"])
 
 # =============================================================== 0 how it works
 with tabs[0]:
@@ -470,8 +500,105 @@ with tabs[4]:
             st.caption("Money a correlation-based system would waste: it would also spend on "
                        + ", ".join(f"**{v}**" for v in ineffective) + ", which the twin shows have no causal effect.")
 
-# =============================================================== 5 ask the twin
+# =============================================================== 5 incident explainer (rung 3)
 with tabs[5]:
+    st.markdown(
+        f"**Why did *this* {TXT['event']} happen?** Normal ML stops at *predicting* risk. What-if analysis answers "
+        "*“what happens if I change X?”*. This tab answers the third and hardest question, a **counterfactual**: "
+        f"for one specific past {TXT['event']}, would it have been avoided if a cause had stayed normal? The twin "
+        "replays the 24 h before it with the **same luck** (the noise it infers from what actually happened) but "
+        "with that cause held at its typical level.")
+    ev_hours = df.index[(df[TARGET] > 0.5) & (df.index >= end - 168) & (df.index < end)].tolist()[::-1]
+    if not ev_hours:
+        st.info(f"No {EVENTS} in the last 7 days of this window. Move the time slider to another hour.")
+    else:
+        pick = st.selectbox(f"Pick a past {TXT['event']} (last 7 days, newest first)", ev_hours, key=f"inc_{key}",
+                            format_func=lambda t: f"hour {t:,}  ·  day {t // 24}, {t % 24:02d}:00")
+        rows, typical = cached_incident(key, end, int(pick))
+        g_edges = {(a, b) for a, b in m["graph"].edge_set() if a not in TIME_VARS and a != b}
+
+        def role(v):
+            if v in SC.decoys or v not in m["graph"].ancestors(TARGET):
+                return "decoy (symptom / shared cause)"
+            if v in ACTIONABLE:
+                return "controllable lever"
+            if not any(b == v for a, b in g_edges):
+                return "upstream cause"
+            return "intermediate (how it happened)"
+
+        roles = {r["variable"]: role(r["variable"]) for r in rows}
+        why = [r for r in rows if roles[r["variable"]] in ("controllable lever", "upstream cause")]
+        lever = next((r for r in rows if roles[r["variable"]] == "controllable lever"), None)
+        top = why[0] if why else rows[0]
+        u = lambda v: UNITS.get(v, "")
+        with st.container(border=True):
+            st.markdown(
+                f"#### Verdict for the {TXT['event']} at hour {pick:,}\n"
+                f"**Root cause: `{top['variable']}`.** It averaged **{top['actual']:.2f} {u(top['variable'])}** in the "
+                f"6 h before (typical: {top['typical']:.2f}). Had it stayed typical, the {TXT['event']} would have been "
+                f"avoided with **{top['pn'] * 100:.0f}% probability**.")
+            if lever and lever is not top:
+                st.markdown(f"**What the team could have done:** keep **`{lever['variable']}`** at its normal level "
+                            f"({lever['typical']:.2f} instead of {lever['actual']:.2f} {u(lever['variable'])}) → "
+                            f"**{lever['pn'] * 100:.0f}%** chance of avoiding it.")
+            mids = [r["variable"] for r in rows if roles[r["variable"]] == "intermediate (how it happened)" and r["pn"] > 0.2]
+            if mids:
+                st.markdown("**How it happened (the causal chain):** " + ", ".join(f"`{v}`" for v in mids) +
+                            " carried the effect to the incident. These are *mechanisms*, not the root cause.")
+            dec = [r["variable"] for r in rows if roles[r["variable"]].startswith("decoy")]
+            if dec:
+                st.markdown("**Not responsible:** " + ", ".join(
+                    f"`{r['variable']}` ({r['pn'] * 100:.0f}%)" for r in rows if r["variable"] in dec) +
+                    ". They move together with incidents, but changing them would not have prevented this one.")
+        verify = st.button(f"✅ Check this explanation against the real {SYSTEM} (same luck)", key=f"inc_ver_{key}")
+        truth = None
+        if verify or st.session_state.get("inc_verified") == (key, end, int(pick)):
+            st.session_state["inc_verified"] = (key, end, int(pick))
+            tr = true_incident(key, end, int(pick))
+            truth = {v: x["pn"] for v, x in tr.items()}
+            t_top = tr[top["variable"]]
+            st.success(
+                f"**Ground truth:** replaying the real {SYSTEM} with the same random luck and `{top['variable']}` held "
+                f"typical gives a **{t_top['pn'] * 100:.0f}%** chance of avoiding the {TXT['event']} (twin said "
+                f"{top['pn'] * 100:.0f}%). With exactly the same luck, the {TXT['event']} "
+                + ("**would still have happened**." if t_top["still_happens"] else "**would NOT have happened**."))
+        c1, c2 = st.columns([1.1, 1])
+        with c1:
+            st.plotly_chart(viz.incident_bars(rows, roles, truth), width="stretch")
+            st.caption("Colours: blue = controllable lever · violet = upstream cause · grey = intermediate "
+                       "(how it happened) · orange = decoy." + (" ◆ = real system." if truth else ""))
+        with c2:
+            st.plotly_chart(viz.incident_hazard(top, int(pick)), width="stretch")
+            tbl = pd.DataFrame([{"cause": r["variable"], "role": roles[r["variable"]],
+                                 "6 h before": round(r["actual"], 2), "typical": round(r["typical"], 2),
+                                 "avoided if typical (twin)": f"{r['pn'] * 100:.0f}%",
+                                 **({"real system": f"{truth[r['variable']] * 100:.0f}%"} if truth else {})}
+                                for r in rows])
+            st.dataframe(tbl, hide_index=True, width="stretch")
+        acc = incident_accuracy(key)
+        if acc:
+            a, b, c, d = st.columns(4)
+            a.metric("Past incidents tested", acc["n_incidents"])
+            b.metric("Error vs ground truth", f"{acc['pn_mae_pct_points']:.1f} pts",
+                     help="Mean absolute error of the 'avoided if typical' probability, over every cause of every incident")
+            c.metric("Top controllable cause correct", f"{acc['top_lever_agreement'] * 100:.0f}%")
+            d.metric("Overall top cause correct", f"{acc['top_cause_agreement'] * 100:.0f}%")
+        with st.expander("How the incident explainer works (and its assumptions)"):
+            st.markdown(
+                "Pearl's three steps for a counterfactual, unrolled hour by hour:\n"
+                "1. **Abduction:** for every learned equation, the gap between what was observed and what the equation "
+                "predicts is that hour's *luck* (noise). We keep it.\n"
+                "2. **Action:** hold one cause at its typical level (the window median) for the 24 h before the incident.\n"
+                "3. **Prediction:** replay those hours through the causal equations with the *same* luck, and compute "
+                "the incident's probability in that hour.\n\n"
+                "The number shown is the **probability of necessity**: 1 − (counterfactual probability ÷ actual "
+                "probability). It is exact when lowering a cause can only remove incidents, never create them "
+                "(monotonicity). Assumptions: the learned graph is right, effects are additive with additive noise, "
+                "and the typical level is a sensible 'normal'. The ground-truth check replays the simulator from a "
+                "saved snapshot with the identical random-number stream.")
+
+# =============================================================== 6 ask the twin
+with tabs[6]:
     from causaltwin.assistant import answer_whatif, parse
     st.markdown("Ask in plain English. Every number in the answer is computed by the causal twin "
                 f"(no language model and no internet needed), and you can verify what-if answers against the real {SYSTEM}.")
@@ -514,8 +641,8 @@ with tabs[5]:
                             f"*“{TXT['examples'][0]}”*, or ask *“why is the risk high?”* or *“what should I do?”*.\n\n"
                             "Variables I know: " + ", ".join(f"`{v}`" for v in allowed))
 
-# =============================================================== 6 correlation vs causation
-with tabs[6]:
+# =============================================================== 7 correlation vs causation
+with tabs[7]:
     corr, imp, rank, rows, auc = corr_vs_cause(key, end)
     st.markdown(f"A gradient-boosting model predicts {EVENTS} well "
                 f"(AUC **{auc:.2f}**), but its *what-if* answers are wrong, because prediction ≠ intervention.")
@@ -538,8 +665,8 @@ with tabs[6]:
                                                     twin=("twin", "mean"), wrong=("wrong", "mean"))
     st.markdown(TXT["corr"](rank, rows, agg, e))
 
-# =============================================================== 7 evaluation
-with tabs[7]:
+# =============================================================== 8 evaluation
+with tabs[8]:
     if not evaluation:
         st.info(f"Run `python scripts/precompute.py --scenario {key}` to create the evaluation.")
     else:
@@ -584,29 +711,91 @@ with tabs[7]:
         st.dataframe(pd.DataFrame(evaluation["graph_seeds"])[["seed", "regime", "precision", "recall", "f1"]].round(2),
                      hide_index=True, width="stretch")
 
-# =============================================================== 8 your data
-with tabs[8]:
-    st.markdown("Use the same engine on **any** time-series CSV: cloud metrics, energy, logistics, sensors. "
-                "One row per time step, numeric columns, and a target column (0/1 events or a KPI to lower).")
-    sample = os.path.join(ROOT, "data", "sample_cloud_service.csv")
-    if os.path.exists(sample):
-        st.download_button("⬇️ Download a sample (cloud micro-service incidents)", open(sample, "rb").read(),
-                           "sample_cloud_service.csv", "text/csv")
-    up = st.file_uploader("Upload CSV", type=["csv"])
+# =============================================================== 9 your data
+with tabs[9]:
+    from causaltwin.events import events_to_series
+    st.markdown("Use the same engine on **your own data**: a time-series CSV (one row per time step: sensors, KPIs, "
+                "metrics) and, optionally, an **event log** (one row per thing that happened, at any time: maintenance, "
+                "deploys, campaign launches, carrier incidents). Each event is placed on the time step it belongs to "
+                "and tested like any other variable, so the twin learns whether an event *causes* anything.")
+    sdir = os.path.join(ROOT, "data", "samples")
+    st.markdown("**Sample files.** Download both files of a pair, then upload them below. Each event log has one "
+                "event type that really drives the system and one decoy that does nothing.")
+    s1, s2, s3 = st.columns(3)
+    for col, title, files in [
+        (s1, "🏭 Factory: sensors + event log", [("factory_sensors.csv", "sensors"), ("factory_events.csv", "events")]),
+        (s2, "🚚 Logistics: hub data + event log", [("logistics_ops.csv", "hourly data"),
+                                                   ("logistics_events.csv", "events")]),
+    ]:
+        with col:
+            st.markdown(f"**{title}**")
+            for fn, lab in files:
+                fp = os.path.join(sdir, fn)
+                if os.path.exists(fp):
+                    st.download_button(f"⬇️ {fn} ({lab})", open(fp, "rb").read(), fn, "text/csv", key=f"dl_{fn}")
+    with s3:
+        st.markdown("**☁️ Cloud micro-service (no event log)**")
+        sample = os.path.join(ROOT, "data", "sample_cloud_service.csv")
+        if os.path.exists(sample):
+            st.download_button("⬇️ sample_cloud_service.csv", open(sample, "rb").read(), "sample_cloud_service.csv",
+                               "text/csv", key="dl_cloud")
+    up = st.file_uploader("1 · Time-series CSV", type=["csv"], key="ts_up")
+    ev_up = st.file_uploader("2 · Event log CSV (optional): columns for time, event name and an optional value",
+                             type=["csv"], key="ev_up")
     if up is not None:
         u = pd.read_csv(up)
-        num = [c for c in u.columns if pd.api.types.is_numeric_dtype(u[c])]
         st.dataframe(u.head(), width="stretch")
-        c1, c2, c3 = st.columns(3)
         time_like = [c for c in u.columns if c.lower() in ("hour", "time", "timestamp", "t", "date", "datetime", "step")]
-        tgt = c1.selectbox("Target (what you want to prevent)", num, index=len(num) - 1)
         topts = ["(none)"] + list(u.columns)
-        tcol = c2.selectbox("Time column (optional)", topts, index=topts.index(time_like[0]) if time_like else 0)
+        c1, c2, c3 = st.columns(3)
+        tcol = c2.selectbox("Time column", topts, index=topts.index(time_like[0]) if time_like else 0)
         tau = c3.slider("Max delay to consider (steps)", 1, 6, 3)
+        ev_cols = []
+        if ev_up is not None:
+            E = pd.read_csv(ev_up)
+            st.markdown("**Event log**")
+            st.dataframe(E.head(), width="stretch")
+
+            def _guess(cols, words, default=0):
+                for i, c in enumerate(cols):
+                    if c.lower() in words:
+                        return i
+                return default
+
+            ecols = list(E.columns)
+            e1, e2, e3 = st.columns(3)
+            etc = e1.selectbox("Event time column", ecols,
+                               index=_guess(ecols, ("hour", "time", "timestamp", "date", "datetime", "t")))
+            enc = e2.selectbox("Event name column", ecols,
+                               index=_guess(ecols, ("event", "type", "name", "event_type", "kind"), min(1, len(ecols) - 1)))
+            vopts = ["(count events)"] + ecols
+            evc = e3.selectbox("Value column (optional)", vopts,
+                               index=_guess(vopts, ("value", "amount", "size", "magnitude")))
+            if tcol == "(none)":
+                st.warning("Choose the time column of the time series above, so events can be lined up with it.")
+            else:
+                try:
+                    X = events_to_series(u[tcol], E, etc, enc, None if evc.startswith("(") else evc)
+                    u = pd.concat([u, X], axis=1)
+                    ev_cols = list(X.columns)
+                    st.success("Added event signals: " + ", ".join(
+                        f"`{c}` ({int((X[c] != 0).sum())} time steps)" for c in ev_cols))
+                except ValueError as ex:
+                    st.error(str(ex))
+        num = [c for c in u.columns if pd.api.types.is_numeric_dtype(u[c])]
+        plain = [c for c in num if c not in ev_cols]
+        tgt = c1.selectbox("Target (what you want to prevent)", plain, index=len(plain) - 1)
         cand = [c for c in num if c not in (tgt, tcol) and c not in time_like]
-        feats = st.multiselect("Variables to include", cand, default=cand[:12])
-        levers = st.multiselect("Levers you can change", feats, default=feats[:2])
-        clock = st.checkbox("Add daily-cycle clock inputs (hourly data)", value=False, disabled=tcol == "(none)")
+        base = [c for c in cand if c not in ev_cols][:12]
+        feats = st.multiselect("Variables to include", cand, default=base + ev_cols)
+        known_levers = {v for sc_ in S.SCENARIOS.values() for v in sc_.actionable}
+        lv_default = [f for f in feats if f in known_levers and f not in ev_cols] or feats[:2]
+        levers = st.multiselect("Levers you can change", feats, default=lv_default)
+        k1, k2 = st.columns(2)
+        clock = k1.checkbox("Add daily-cycle clock inputs (hourly data)", value=tcol == "hour",
+                            disabled=tcol == "(none)")
+        ev_external = k2.checkbox("Treat events as external decisions (nothing in the data causes them)",
+                                  value=True, disabled=not ev_cols)
         rows_max = st.slider("Use the last N rows", 500, max(len(u), 500), min(len(u), 4000), 500)
         if st.button("🔍 Discover causes and recommend", type="primary") and feats:
             d = u.tail(rows_max).reset_index(drop=True).copy()
@@ -619,12 +808,33 @@ with tabs[8]:
             if clock:
                 d = add_time_features(d, tc)
             vars_ = (TIME_VARS if clock else []) + feats + [tgt]
-            cfg = DiscoveryConfig(tau_max=tau, sink_vars=[tgt], known_vars=TIME_VARS if clock else [])
+            used_ev = [c for c in ev_cols if c in feats]
+            cfg = DiscoveryConfig(tau_max=tau, sink_vars=[tgt], known_vars=TIME_VARS if clock else [],
+                                  exogenous_vars=used_ev if ev_external else [])
             with st.spinner("Running PCMCI …"):
                 g = discover(d, vars_, cfg)
             binary = set(np.unique(d[tgt].dropna())) <= {0, 1}
             tw = CausalTwin(g, tgt, binary_vars=[tgt] if binary else [], time_col=tc).fit(d)
             st.graphviz_chart(viz.graph_dot(g, tgt, levers, show_clock=clock), width="stretch")
+            if used_ev:
+                anc = set(g.ancestors(tgt))
+                lines = []
+                for c in used_ev:
+                    lags = {}
+                    for l in g.links:
+                        if l.cause == c and l.effect != c:
+                            lags.setdefault(l.effect, []).append(l.lag)
+
+                    def _after(ls):
+                        lo, hi = min(ls), max(ls)
+                        return f"after {lo} step{'s' if lo > 1 else ''}" if lo == hi else f"after {lo}–{hi} steps"
+
+                    if lags:
+                        lines.append(f"- **`{c}`** → " + ", ".join(f"`{b}` ({_after(ls)})" for b, ls in sorted(lags.items()))
+                                     + (f"; it lies on a causal path to `{tgt}`." if c in anc else "."))
+                    else:
+                        lines.append(f"- **`{c}`**: no effect found. It happens, but nothing changes because of it.")
+                st.markdown("**What the event log revealed:**\n" + "\n".join(lines))
             hist = d.iloc[-(tw.tau_max + 2):]
             act = {v: {"label": v, "directions": [-1, 1], "max_pct": 30, "cost_per_pct": 1.0} for v in levers}
             # try both directions per lever; keep the helpful one

@@ -190,3 +190,39 @@ def dynamic_heatmap(windows: List[dict], target: str) -> go.Figure:
                                colorbar=dict(title="strength"), hovertemplate="%{y}<br>window ending h%{x}<br>strength %{z:.2f}<extra></extra>"))
     fig.update_xaxes(title="window ending at hour", type="category")
     return _layout(fig, "Dynamic causal graph: link strength in every re-learning window", height=60 + 22 * len(keys))
+
+
+ROLE_COLORS = {"controllable lever": C_TWIN, "upstream cause": C_ALT, "intermediate (how it happened)": "#94A3B8",
+               "decoy (symptom / shared cause)": C_NAIVE}
+
+
+def incident_bars(rows: List[dict], roles: Dict[str, str], truth: Optional[Dict[str, float]] = None) -> go.Figure:
+    """Probability that the incident would have been avoided, per cause (twin, and truth if given)."""
+    rs = list(reversed(rows))
+    fig = go.Figure()
+    fig.add_trace(go.Bar(y=[r["variable"] for r in rs], x=[r["pn"] * 100 for r in rs], orientation="h",
+                         name="CausalTwin", showlegend=False,
+                         marker_color=[ROLE_COLORS.get(roles[r["variable"]], C_TWIN) for r in rs],
+                         text=[f'{r["pn"] * 100:.0f}%' for r in rs], textposition="outside",
+                         hovertext=[roles[r["variable"]] for r in rs]))
+    if truth:
+        fig.add_trace(go.Scatter(y=[r["variable"] for r in rs], x=[truth[r["variable"]] * 100 for r in rs],
+                                 mode="markers", name="Real system (same luck)",
+                                 marker=dict(symbol="diamond", size=11, color=C_TRUE)))
+    fig.update_xaxes(title="chance the incident would have been avoided (%)", range=[0, 112])
+    return _layout(fig, "Chance the incident is avoided if the cause stays normal",
+                   height=60 + 34 * len(rows))
+
+
+def incident_hazard(row: dict, event_hour: int) -> go.Figure:
+    h = np.arange(event_hour - len(row["hazard_actual"]) + 1, event_hour + 1)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=h, y=np.asarray(row["hazard_actual"]) * 100, name="What actually happened",
+                             line=dict(color=C_RISK, width=3)))
+    fig.add_trace(go.Scatter(x=h, y=np.asarray(row["hazard_cf"]) * 100,
+                             name=f'Counterfactual: {row["variable"]} kept normal',
+                             line=dict(color=C_TWIN, width=3, dash="dash")))
+    fig.add_vline(x=event_hour, line_dash="dot", line_color=C_TRUE, annotation_text="incident")
+    fig.update_xaxes(title="hour")
+    fig.update_yaxes(title="probability of the event that hour (%)", rangemode="tozero")
+    return _layout(fig, "Last 24 h: actual vs counterfactual (same luck)", height=320)

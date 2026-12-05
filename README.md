@@ -28,7 +28,7 @@
 | Ingest heterogeneous time-series and event data | Sensor/KPI series + failure events; **event-log upload** in *Your data* (`events.py`) |
 | Discover causal relationships | PCMCI with FDR control and bootstrap edge confidence (`discovery.py`), tab *Causal graph* |
 | Separate correlation from intervention-based causality | Three traps per system, normal ML side by side (tabs *Overview*, *Corr. vs cause*) |
-| Continuously construct and update the causal representation | Re-learned every 500 h, change alerts, two hidden faults; sidebar **⚡ Fault hits** and auto-play |
+| Continuously construct and update the causal representation | Re-learned every 500 h, change alerts, two hidden faults; sidebar **⚡ Fault detected** and auto-play |
 | Simulate what-if interventions and predict downstream effects | Monte Carlo do-operator with propagation table (tab *What-if*), one-click ground-truth check |
 | Recommend the smallest intervention | Cost-ranked minimal-change search with a cost-vs-effect chart (tab *Recommend*) |
 | Confidence / explanation layer | Bootstrap risk range, per-link confidence, causal chains, "will not help" list, ₹ business impact |
@@ -52,8 +52,8 @@ Pick the system in the sidebar (**🏭 Factory** or **🚚 Logistics**), then:
 | 📊 Evaluation | Every out-of-sample test against ground truth |
 | 📁 Your data | Upload your own time series and event log; sample files for both systems |
 
-**Fastest demo:** sidebar **⚡ Fault hits** (jumps to just after the hidden fault): a yellow alert reports the new
-causal link, and the advice changes. **✅ Normal** and **🔁 Adapted** jump before the fault and after the twin re-learns.
+**Fastest demo:** sidebar **⚡ Fault detected** (jumps to the moment the twin detects the hidden fault): a yellow
+alert reports the new causal link, and the advice changes. **✅ Normal** and **🔁 Adapted** jump before the fault and after the twin re-learns.
 
 | What-if: move a lever, then verify against ground truth | Recommend: the cheapest action that reaches the target |
 |---|---|

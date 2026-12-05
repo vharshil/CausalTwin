@@ -88,7 +88,7 @@ button[kind="primary"] {background: linear-gradient(120deg, #1D4ED8, #3B82F6); b
 
 # =============================================================== scenario choice
 def _on_scenario_change():
-    for k in ["last_verify", "ask_q", "ask_ex", "playing"]:
+    for k in ["last_verify", "ask_q", "ask_ex", "playing", "moment"]:
         st.session_state.pop(k, None)
 
 
@@ -248,7 +248,7 @@ if st.session_state.pop("_advance", False):
         st.session_state.playing = False
 
 
-MOMENTS = {"✅ Normal": 9500, "⚡ Fault hits": 10500, "🔁 Adapted": 13000}
+MOMENTS = TXT["moments"]
 
 
 def _jump():
@@ -272,8 +272,8 @@ with st.sidebar:
               help="Advances time by 500 h every few seconds. The graph is re-learned, the risk re-forecast and "
                    f"the advice updated at every step. Tip: start before hour 10,000 to see {TXT['fault_long']}.")
     st.segmented_control("⚡ Jump to a moment", list(MOMENTS), key="moment", on_change=_jump,
-                         help=f"Normal operation (hour 9,500) · right after {TXT['fault_long']} (hour 10,500) · "
-                              "after the twin has re-learned the new system (hour 13,000).")
+                         help=f"Normal operation · the moment the twin detects {TXT['fault_long']} (it started at "
+                              "hour 10,000) · after the twin has fully re-learned the new system.")
     end = st.select_slider("⏱️ Current time (hour of operation)", options=ends, key="t_end",
                            help="The twin re-learns the causal graph from the last 3,000 hours every 500 hours.")
     m = window_models(key, end)
@@ -388,7 +388,7 @@ with tabs[0]:
         st.markdown(TXT["problem"])
         st.markdown(f"**Who uses it:** {TXT['users']}")
     st.info("**Demo path (3 min):** Overview → Recommend (press *Verify*) → Incidents → Correlation vs cause → "
-            "sidebar ⚡ *Fault hits* and watch the graph change.")
+            "sidebar ⚡ *Fault detected* and watch the graph change.")
 
     st.subheader("Pipeline")
     st.graphviz_chart("""digraph P { rankdir=LR; bgcolor="transparent"; nodesep=0.3; ranksep=0.35;

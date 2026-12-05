@@ -41,13 +41,13 @@ def evaluate_effects(sim, df: pd.DataFrame, hidden: pd.DataFrame, twin, baseline
     return pd.DataFrame(rows)
 
 
-def summarize_effects(ev: pd.DataFrame) -> Dict[str, Dict[str, float]]:
+def summarize_effects(ev: pd.DataFrame, decoys=("vibration", "humidity")) -> Dict[str, Dict[str, float]]:
     out = {}
     for m in ["twin", "naive"]:
         err = (ev[m] - ev["true"]).abs()
         nonzero = ev["true"].abs() > 0.02
         sign_ok = np.sign(ev.loc[nonzero, m]) == np.sign(ev.loc[nonzero, "true"])
-        decoy = ev["variable"].isin(["vibration", "humidity"])
+        decoy = ev["variable"].isin(list(decoys))
         out[m] = {
             "mae_pct_points": float(err.mean() * 100),
             "sign_accuracy": float(sign_ok.mean()),

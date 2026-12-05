@@ -186,7 +186,7 @@ def ground_truth(key: str):
 
 
 @st.cache_data(show_spinner="Replaying the hours before the incident …")
-def cached_incident(key: str, end: int, t: int):
+def cached_incident_v2(key: str, end: int, t: int):
     sc = S.SCENARIOS[key]
     m = window_models(key, end)
     typical = m["win"][sc.vars].median().to_dict()
@@ -196,7 +196,7 @@ def cached_incident(key: str, end: int, t: int):
 
 @st.cache_data(show_spinner="Replaying the real system with the same luck …")
 def true_incident(key: str, end: int, t: int):
-    rows, typical = cached_incident(key, end, t)
+    rows, typical = cached_incident_v2(key, end, t)
     gt = ground_truth(key)
     return {r["variable"]: gt.necessity(t, r["variable"], typical[r["variable"]], 24) for r in rows}
 
@@ -632,7 +632,11 @@ with tabs[5]:
     else:
         pick = st.selectbox(f"Pick a past {TXT['event']} (last 7 days, newest first)", ev_hours, key=f"inc_{key}",
                             format_func=lambda t: f"hour {t:,}  ·  day {t // 24}, {t % 24:02d}:00")
-        rows, typical = cached_incident(key, end, int(pick))
+        rows, typical = cached_incident_v2(key, end, int(pick))
+        for r in rows:            # older cached results may lack the 24 h fields: fill them, never crash
+            r.setdefault("actual_24h", r["actual"])
+            r.setdefault("min_24h", r["actual"])
+            r.setdefault("max_24h", r["actual"])
         g_edges = {(a, b) for a, b in m["graph"].edge_set() if a not in TIME_VARS and a != b}
 
         def role(v):

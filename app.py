@@ -355,12 +355,20 @@ with tabs[0]:
                           f"changes risk by <b>{pct(-r['naive'])}</b>", f"real: {pct(-r['true'])}"))
         lines_good.append((f"<b>{sym}</b> is a symptom with no causal path to {TARGET}: "
                            f"<b>{r['label']}</b> → <b>{pct(-r['twin'])}</b>", f"real: {pct(-r['true'])} ✓"))
-    if fb in by:
+    if fb in by and evaluation:
         r = by[fb]
-        lines_bad.append((f"Sees <b>{fb}</b> rise together with {EVENTS}, so it predicts <b>{r['label']}</b> "
-                          f"changes risk by <b>{pct(-r['naive'])}</b>", f"real: {pct(-r['true'])}"))
-        lines_good.append((f"Models the feedback loop around <b>{fb}</b>: <b>{r['label']}</b> → "
-                           f"<b>{pct(-r['twin'])}</b>", f"real: {pct(-r['true'])} ✓"))
+        ev_all = pd.DataFrame(evaluation["effects"])
+        chg = dict(TXT["standard_changes"])[fb]
+        sub = ev_all[(ev_all["variable"] == fb) & ((ev_all["change"] - chg).abs() < 1e-9)]
+        if len(sub):
+            wrong = ((sub["true"].abs() > 0.02) & (sub["naive"] * sub["true"] < 0)).mean()
+            lines_bad.append((f"Sees <b>{fb}</b> rise together with {EVENTS} (a feedback loop): for <b>{r['label']}</b> "
+                              f"it gets the direction wrong in <b>{wrong * 100:.0f}%</b> of {len(sub)} tests, "
+                              f"average prediction <b>{pct(-sub['naive'].mean())}</b>",
+                              f"real avg: {pct(-sub['true'].mean())}"))
+            lines_good.append((f"Models the feedback loop around <b>{fb}</b>: <b>{r['label']}</b> → "
+                               f"<b>{pct(-sub['twin'].mean())}</b> on average, right direction in every test",
+                               f"real avg: {pct(-sub['true'].mean())} ✓"))
     lines_bad.append(("Can say <i>that</i> risk is high, but has no way to say <i>what to change</i>", "no action"))
     if rec0.best:
         tr0 = true_effect(key, end, tuple(rec0.best.variables.items()))

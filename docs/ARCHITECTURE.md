@@ -1,6 +1,7 @@
-# CausalTwin: technical design and how to explain it
+# CausalTwin: technical design
 
-This file explains every part so that you can defend it to judges and interviewers.
+How each part of CausalTwin works, from the simulators to the evaluation. Results and screenshots are in the
+[README](../README.md).
 
 ## 1. The plant (ground truth): `simulator.py`
 
@@ -132,7 +133,7 @@ declared external (nothing in the data may cause them), and PCMCI tests them lik
 
 ---
 
-## Interview / judge Q&A (practise these out loud)
+## Design questions
 
 **Q: What is the difference between correlation and causation here?**
 Vibration rises before failures, so it *predicts* failure. But if we physically damp vibration, the motor is just as hot,
@@ -172,6 +173,3 @@ weight per %.
 **Q: What would you improve with more time?**
 PCMCI+ for same-hour effects, non-linear mechanisms (gradient boosting per node), latent-confounder detection (LPCMCI),
 streaming incremental updates, and real plant data.
-
-**Q: Which parts did AI help you write?**
-Be honest. Say which parts you used an assistant for, and show that you can explain each module (this document).

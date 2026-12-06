@@ -5,7 +5,7 @@
 > Most AI predicts *what* will happen. CausalTwin finds **why** it happens, simulates **what-if** interventions,
 > and recommends the **smallest change** that prevents the failure, then **proves it** against ground truth.
 
-**Live demo:** [causaltwin.streamlit.app](https://causaltwin.streamlit.app)  ·  **Demo video:** `<paste your video link here>`
+**Live demo:** [causaltwin.streamlit.app](https://causaltwin.streamlit.app)  ·  **Demo video:** [youtu.be/r7tc-VDZ09s](https://youtu.be/r7tc-VDZ09s)
 
 ![CausalTwin dashboard](docs/screenshots/live_monitor.png)
 
